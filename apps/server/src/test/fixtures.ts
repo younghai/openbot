@@ -18,10 +18,12 @@ export interface FixtureCalls {
   mcp: { method: string; params: unknown }[];
   pets: number;
   tgSent: Record<string, unknown>[];
+  /** requests refused because they carried an image (the fixture plays a model without vision) */
+  imageRefused: number;
 }
 
 export function startFixtures(): Promise<{ server: http.Server; port: number; calls: FixtureCalls; stdioScript: string }> {
-  const calls: FixtureCalls = { chat: [], mcp: [], pets: 0, tgSent: [] };
+  const calls: FixtureCalls = { chat: [], mcp: [], pets: 0, tgSent: [], imageRefused: 0 };
   let overflowFired = false;
   const tgQueue: Record<string, unknown>[] = [];
   const stdioScript = writeStdioMcpFixture();
@@ -37,6 +39,11 @@ export function startFixtures(): Promise<{ server: http.Server; port: number; ca
         calls.chat.push({ url, auth: req.headers.authorization, body: JSON.parse(body) });
         const parsed = JSON.parse(body) as { messages: { role: string; content: unknown }[] };
         const reversed = [...parsed.messages].reverse();
+        // like a model without vision (qwen2.5:14b, measured): an image in the request is refused
+        if (parsed.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => (p as { type?: string })?.type === "image_url"))) {
+          calls.imageRefused++;
+          return json(res, 400, { error: { message: "Multimodal data provided, but model does not support multimodal requests.", type: "invalid_request_error" } });
+        }
         const lastTool = reversed.find((m) => m.role === "tool");
         const lastUserRaw = reversed.find((m) => m.role === "user");
         const lastUserText = Array.isArray(lastUserRaw?.content)

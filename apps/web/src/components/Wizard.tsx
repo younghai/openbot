@@ -3,7 +3,7 @@ import { api } from "../api";
 import type { BotTemplate, PresetModel } from "../types";
 
 /** 첫 실행 온보딩: 템플릿 선택 → (직접 입력 시) 이름·모델 → 첫 질문 자동 발사. */
-export function Wizard({ onDone }: { onDone: (conversationId: string) => void }): JSX.Element {
+export function Wizard({ onDone, onSkip }: { onDone: (conversationId: string) => void; onSkip?: () => void }): JSX.Element {
   const [step, setStep] = useState(1);
   const [templates, setTemplates] = useState<BotTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<string>("");
@@ -22,8 +22,9 @@ export function Wizard({ onDone }: { onDone: (conversationId: string) => void })
         if (r.ok && r.models && r.models.length > 0) {
           setOllamaOk(true);
           setModels(r.models);
-          const tools = r.models.find((m) => m.capabilities?.includes("tools")) ?? r.models[0];
-          setModel(tools.name);
+          // the server ranks the list: an embedding-only model (bge-m3) is never offered, and the
+          // recommended one can call tools. Picking models[0] here once made bge-m3 the default.
+          setModel((r.models.find((m) => m.recommended) ?? r.models[0]).name);
         } else {
           setOllamaOk(false);
         }
@@ -94,6 +95,12 @@ export function Wizard({ onDone }: { onDone: (conversationId: string) => void })
             <div style={{ marginTop: 14, textAlign: "center" }}>
               <button className="btn" onClick={() => setStep(2)}>직접 만들기 →</button>
             </div>
+            {onSkip && (
+              <div style={{ marginTop: 10, textAlign: "center" }}>
+                {/* the wizard covers the whole app: without a way out, a model key could not be added first */}
+                <button className="btn small" onClick={onSkip}>건너뛰고 먼저 설정 보기 →</button>
+              </div>
+            )}
           </>
         )}
 
@@ -124,6 +131,7 @@ export function Wizard({ onDone }: { onDone: (conversationId: string) => void })
               </>
             )}
             {ollamaOk === false && <p className="muted small">로컬 모델(Ollama)이 꺼져 있습니다 — 먼저 mock 봇으로 시작하고, 나중에 설정에서 모델을 연결할 수 있습니다.</p>}
+            <p className="muted small">다른 모델(OpenAI, Anthropic, OpenAI 호환 엔드포인트)의 키는 봇을 만든 뒤 설정 → 모델에서 연결합니다.</p>
             <div className="row" style={{ justifyContent: "space-between" }}>
               <button className="btn" onClick={() => setStep(2)}>← 이전</button>
               <button className="btn primary" disabled={busy} onClick={() => void createCustom(ollamaOk === true)}>

@@ -110,6 +110,11 @@ function spawnSession(workspace: string): PySession {
   return s;
 }
 
+/** 봇이 삭제될 때 그 봇의 인터프리터 프로세스를 종료한다 (idle reaper를 15분 기다리지 않는다). */
+export function closeBotPythonSession(botId: string): void {
+  killSession(botId);
+}
+
 function killSession(key: string): void {
   const s = sessions.get(key);
   if (s && !s.dead) s.proc.kill("SIGKILL");

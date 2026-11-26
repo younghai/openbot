@@ -25,10 +25,13 @@ function jobById(id: string): JobRow | undefined {
 const inFlight = new Set<string>(); // bot ids currently running
 /** 취소·와치독 신호를 실행 중 에이전트에 전달 (cooperative cancel): 루프 반복마다 검사 */
 const stopSignals = new Set<string>();
+/** one controller per running job: aborting it cuts the model call itself off mid-stream */
+const aborts = new Map<string, AbortController>();
 
 /** 실행 중(포함 대기) 잡 취소 — 러닝 잡도 다음 루프 반복에서 즉시 중단된다 (기존: pending만 취소 → 토큰 낭비) */
 export function requestStop(jobId: string): void {
   stopSignals.add(jobId);
+  aborts.get(jobId)?.abort();
 }
 
 export async function kickQueue(): Promise<void> {
@@ -51,7 +54,7 @@ async function runJob(jobId: string): Promise<void> {
 function watchdog(jobId: string): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(() => {
-      stopSignals.add(jobId); // watchdog도 에이전트를 멈춘다 — 기존: status만 바꾸고 에이전트는 계속 실행(이중 소모)
+      requestStop(jobId); // the watchdog stops the agent too — it used to only flip the status while the agent kept running
       const job = jobById(jobId);
       if (job && job.status === "running") {
         db.prepare("UPDATE queue_jobs SET status='error', result=?, finished_at=? WHERE id=? AND status='running'").run(`watchdog: ${JOB_TIMEOUT_MS / 60000}분 초과`, now(), jobId);
@@ -99,6 +102,8 @@ async function runJobInner(jobId: string): Promise<void> {
   db.prepare("UPDATE queue_jobs SET status='running' WHERE id=?").run(jobId);
   broadcast({ type: "queue.update", job: jobById(jobId) });
   inFlight.add(job.bot_id);
+  const abort = new AbortController();
+  aborts.set(jobId, abort);
   try {
     const conv = db.prepare("SELECT * FROM conversations WHERE id=?").get(job.conversation_id) as unknown as { kind: string } | undefined;
     if (!conv) throw new Error("conversation missing");
@@ -124,12 +129,13 @@ async function runJobInner(jobId: string): Promise<void> {
         const res = await runAgent({
           botId,
           conversationId: job.conversation_id,
-          history: historyForProvider(job.conversation_id),
+          history: historyForProvider(job.conversation_id, botId),
           depth: 0,
           visited: [botId],
           jobId,
           initiator: job.source === "routine" ? "routine" : "person",
           isCancelled: () => stopSignals.has(jobId),
+          signal: abort.signal,
         });
         broadcast({ type: "chat.message", conversationId: job.conversation_id, botId, role: "assistant", content: res.text });
       }
@@ -137,12 +143,13 @@ async function runJobInner(jobId: string): Promise<void> {
       const res = await runAgent({
         botId: job.bot_id,
         conversationId: job.conversation_id,
-        history: historyForProvider(job.conversation_id),
+        history: historyForProvider(job.conversation_id, job.bot_id),
         depth: 0,
         visited: [job.bot_id],
         jobId,
         initiator: job.source === "routine" ? "routine" : "person",
         isCancelled: () => stopSignals.has(jobId),
+        signal: abort.signal,
       });
       broadcast({ type: "chat.message", conversationId: job.conversation_id, botId: job.bot_id, role: "assistant", content: res.text });
     }
@@ -169,13 +176,14 @@ async function runJobInner(jobId: string): Promise<void> {
   } finally {
     inFlight.delete(job.bot_id);
     stopSignals.delete(jobId);
+    aborts.delete(jobId);
     broadcast({ type: "queue.update", job: jobById(jobId) });
     void kickQueue();
   }
 }
 
 export function cancelJob(jobId: string): boolean {
-  stopSignals.add(jobId); // 러닝 잡이면 에이전트가 다음 루프 반복에서 즉시 중단
+  requestStop(jobId); // a running job is cut off where it is, not at the next loop iteration
   const res = db.prepare("UPDATE queue_jobs SET status='cancelled', finished_at=? WHERE id=? AND status='pending'").run(now(), jobId);
   broadcast({ type: "queue.update", job: jobById(jobId) });
   return res.changes > 0;

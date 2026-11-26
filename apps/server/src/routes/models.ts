@@ -60,8 +60,16 @@ modelsRouter.patch("/providers/:id", async (c) => {
 });
 
 modelsRouter.delete("/providers/:id", (c) => {
-  db.prepare("UPDATE bots SET provider_id=NULL WHERE provider_id=?").run(c.req.param("id"));
-  db.prepare("DELETE FROM model_providers WHERE id=?").run(c.req.param("id"));
+  const id = c.req.param("id");
+  const row = db.prepare("SELECT is_default FROM model_providers WHERE id=?").get(id) as { is_default: number } | undefined;
+  const others = (db.prepare("SELECT COUNT(*) AS n FROM model_providers WHERE id!=?").get(id) as { n: number }).n;
+  // Removing the default while other providers exist left every bot without a model, and they
+  // answered with the mock provider without a word (measured). It has to be replaced first.
+  if (row?.is_default === 1 && others > 0) {
+    return c.json({ error: "기본으로 지정된 모델은 삭제할 수 없습니다. 먼저 다른 모델을 '기본으로' 지정하세요." }, 409);
+  }
+  db.prepare("UPDATE bots SET provider_id=NULL WHERE provider_id=?").run(id);
+  db.prepare("DELETE FROM model_providers WHERE id=?").run(id);
   return c.json({ ok: true });
 });
 

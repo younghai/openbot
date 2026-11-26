@@ -3,6 +3,7 @@ import { requestApprovalDetailed, requestApproval, takeApprovalSecret } from "..
 import { db, uid, now } from "../db.js";
 import { parseCron } from "../cron.js";
 import { broadcast } from "../events.js";
+import { notify } from "../notifications.js";
 import { sessionForStream, proxyAction, injectSecret, findSessionPage } from "./browser.js";
 
 /**
@@ -158,10 +159,7 @@ registerTool({
     const question = String(args.question ?? "").slice(0, 500);
     if (!question.trim()) throw new Error("question required");
     const options = String(args.options ?? "").slice(0, 300);
-    db.prepare("INSERT INTO notifications (id, kind, title, body, created_at) VALUES (?,?,?,?,?)").run(
-      uid(), "ask_person", `${ctx.bot.name}: ${question}`, options ? `선택지: ${options}` : "", now()
-    );
-    broadcast({ type: "notification.created", kind: "ask_person", question });
+    notify("ask_person", `${ctx.bot.name}의 질문: ${question}`, options ? `선택지: ${options}` : "");
     return {
       asked: true,
       guidance: "질문이 사람에게 전달되었습니다. 이번 턴을 마치고 답변을 기다리세요 — 임의로 진행하지 말고, 정말 기다릴 수 없는 사안이라면 그 이유와 함께 기본값을 제안하세요.",

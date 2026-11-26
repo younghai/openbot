@@ -46,6 +46,14 @@ export interface ChatRequest {
   onDelta?: (text: string) => void;
   /** thinking-model support: called with the accumulated reasoning character count */
   onThinking?: (chars: number) => void;
+  /** Aborting it cuts the model call off mid-stream (the "■ 중지" button, the watchdog). */
+  signal?: AbortSignal;
+}
+
+/** The call ends at the time limit, or earlier when the caller aborts. */
+function withAbort(timeoutMs: number, caller?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return caller ? AbortSignal.any([timeout, caller]) : timeout;
 }
 
 export interface ModelProvider {
@@ -80,7 +88,7 @@ class OpenAICompatProvider implements ModelProvider {
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(180_000),
+      signal: withAbort(180_000, req.signal),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -269,7 +277,7 @@ class AnthropicProvider implements ModelProvider {
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(180_000),
+      signal: withAbort(180_000, req.signal),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -342,7 +350,7 @@ class MockProvider implements ModelProvider {
         /* keep raw slice */
       }
       const text = `[mock] 도구 ${toolNames} 실행 완료\n${digest}\n\n이어서 도움이 필요하면 말씀해 주세요.`;
-      await streamOut(text, req.onDelta);
+      await streamOut(text, req.onDelta, req.signal);
       return { message: { role: "assistant", content: text }, model: "mock-1" };
     }
 
@@ -420,7 +428,7 @@ class MockProvider implements ModelProvider {
     }
     if (/long reply|긴 답변/.test(text)) {
       const big = ("프론트엔드 개발에서 상태 관리는 애플리케이션의 복잡성을 좌우하는 핵심 요소다.\n\n").repeat(120);
-      await streamOut(big, req.onDelta);
+      await streamOut(big, req.onDelta, req.signal);
       return { message: { role: "assistant", content: big }, model: "mock-1" };
     }
     if (/sandbox test|샌드박스/.test(text)) {
@@ -441,14 +449,16 @@ class MockProvider implements ModelProvider {
       return { message: { role: "assistant", content: null, tool_calls: calls }, model: "mock-1" };
     }
     const reply = `[mock:${textOf(lastUser).slice(0, 80)} 모델 키가 설정되지 않아 mock 응답입니다. 설정에서 모델 자격증명을 추가하면 실제 모델이 응답합니다. (도구 시연: "terminal 로 run 해줘", "https://example.com fetch 해줘", "이것 좀 remember 해줘")`;
-    await streamOut(reply, req.onDelta);
+    await streamOut(reply, req.onDelta, req.signal);
     return { message: { role: "assistant", content: reply }, model: "mock-1" };
   }
 }
 
-async function streamOut(text: string, onDelta?: (t: string) => void): Promise<void> {
+export async function streamOut(text: string, onDelta?: (t: string) => void, signal?: AbortSignal): Promise<void> {
   if (!onDelta) return;
   for (const word of text.split(/(\s+)/)) {
+    // an aborted stream stops where it is; a real provider's fetch rejects the same way
+    signal?.throwIfAborted();
     onDelta(word);
     await new Promise((r) => setTimeout(r, 12));
   }

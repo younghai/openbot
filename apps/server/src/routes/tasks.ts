@@ -116,7 +116,8 @@ tasksRouter.post("/tasks/:id/run", async (c) => {
   insertMessage(conv.id, botId, "user", prompt, { meta: { source: "task", taskId: id } });
   broadcast({ type: "chat.message", conversationId: conv.id, botId, role: "user", content: prompt });
   const job = enqueueJob(botId, conv.id, prompt, "task");
-  db.prepare("UPDATE tasks SET status='doing', updated_at=? WHERE id=?").run(now(), id);
+  // remember where the work happens, so the board's "대화" button can open it
+  db.prepare("UPDATE tasks SET status='doing', conversation_id=?, updated_at=? WHERE id=?").run(conv.id, now(), id);
   appendActivity(id, "user", `${bot.name}에게 실행 지시`);
   broadcastTask(id);
   return c.json({ jobId: job.id, conversationId: conv.id }, 202);

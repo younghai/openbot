@@ -1,11 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, mediaUrl } from "../api";
+import { api, friendlyMessage, mediaUrl } from "../api";
 import { subscribe } from "../ws";
-import type { Approval, Bootstrap, Message } from "../types";
+import type { Approval, Bootstrap, Job, Message, Prompt } from "../types";
+import { MarkdownReadyContext, MessageText, cachedOpenUITheme, loadOpenUITheme, type OpenUITheme } from "./Markdown";
 import { MemoryPanel } from "./MemoryPanel";
-import { GenUICard, type UiActionEvent } from "./GenUICard";
+import type { UiActionEvent } from "./GenUICard";
 import { LiveBrowserPanel } from "./LiveBrowserPanel";
 import { EditBotModal } from "./EditBotModal";
+
+/**
+ * A GenUI card is drawn only when the model calls ui.render, yet importing its library up front
+ * carried the whole thing into the first load of every page: 550 kB (gzip) of syntax highlighter
+ * languages, icons and math typesetting on top of 35 kB of app code (measured by building with
+ * one chunk per package). It loads with the first card now.
+ */
+const GenUICard = React.lazy(() => import("./GenUICard").then((m) => ({ default: m.GenUICard })));
 
 /* --- minimal Web Speech typings (not in TS DOM lib) --- */
 interface SpeechRecognitionEventLike {
@@ -31,17 +40,61 @@ function getRecognition(): SpeechRecognitionCtor | null {
 
 interface LiveTool {
   tool: string;
+  args?: Record<string, unknown>;
   result?: unknown;
+}
+
+/** Why a job stopped without an answer. Shown in the conversation until the next message. */
+interface JobFailure {
+  text: string;
+  cancelled: boolean;
+  model: boolean;
+}
+const MODEL_ERROR = /model provider|provider HTTP|does not support|ECONNREFUSED|fetch failed|ollama|timed out|HTTP (?:400|401|403|404|429|5\d\d)|\bmodel\b[^\n]*\b(?:not found|not exist|does not)/i;
+
+/** What a tool was asked to do, in one line: the part of a call a person actually wants to check. */
+function toolSummary(name: string, args: Record<string, unknown> | undefined): string | null {
+  if (!args) return null;
+  const text = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v));
+  const pick = (key: string): string | null => {
+    const v = args[key];
+    return v === undefined || v === null || v === "" ? null : text(v);
+  };
+  const first = (...keys: string[]): string | null => {
+    for (const k of keys) {
+      const v = pick(k);
+      if (v) return v;
+    }
+    return null;
+  };
+  if (name === "routine.create") return [pick("cron"), pick("name") ?? pick("prompt")].filter(Boolean).join(" · ");
+  if (name === "browser.type") return [pick("selector"), pick("text")].filter(Boolean).join("  ←  ");
+  return first("command", "code", "url", "query", "question", "reason", "label", "path", "name");
+}
+
+type Automation = { label: string; detail: string };
+
+/** A user-role row the platform sent itself (a routine, a task, a trigger), not something a person typed. */
+function automationOf(m: Message): Automation | null {
+  const routine = /^\[routine: ([^\]]+)\][ \t]*([\s\S]*)$/.exec(m.content);
+  if (routine) return { label: `⏰ 루틴「${routine[1]}」이 보낸 메시지`, detail: routine[2] };
+  const task = /^\[TASK [^\]]+\][ \t]*([^\n]*)/.exec(m.content);
+  if (task) return { label: `📋 작업 실행 지시 — ${task[1]}`, detail: m.content.replace(/^[^\n]*\n?/, "") };
+  const trigger = /^\[trigger: ([^\]]+)\][ \t]*([\s\S]+)$/.exec(m.content);
+  if (trigger) return { label: `⚡ 이벤트「${trigger[1]}」이 보낸 메시지`, detail: trigger[2] };
+  return null;
 }
 
 export function ChatView({
   conversationId,
   boot,
   refresh,
+  onOpenSettings,
 }: {
   conversationId: string;
   boot: Bootstrap;
   refresh: () => void;
+  onOpenSettings?: () => void;
 }): JSX.Element {
   const conv = boot.conversations.find((c) => c.id === conversationId);
   const bot = boot.bots.find((b) => b.id === conv?.bot_id) ?? null;
@@ -52,24 +105,50 @@ export function ChatView({
   const [input, setInput] = useState("");
   const [liveDelta, setLiveDelta] = useState("");
   const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
-  const [busyJob, setBusyJob] = useState<string | null>(null);
+  const [activeJob, setActiveJob] = useState<Job | null>(null);
+  const [failure, setFailure] = useState<JobFailure | null>(null);
   const [speakOn, setSpeakOn] = useState(false);
   const [callMode, setCallMode] = useState(false);
   const [listening, setListening] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
-  const [skillNote, setSkillNote] = useState("");
+  const [note, setNote] = useState("");
+  const noteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** a short-lived message in the header (skill proposal result, unsupported microphone) */
+  const flashNote = (text: string): void => {
+    setNote(text);
+    if (noteTimer.current) clearTimeout(noteTimer.current);
+    noteTimer.current = setTimeout(() => setNote(""), 7000);
+  };
+  useEffect(() => () => { if (noteTimer.current) clearTimeout(noteTimer.current); }, []);
   const [liveScreen, setLiveScreen] = useState(false);
+  const [takeover, setTakeover] = useState(false);
+  // null until the OpenUI chunk is in (see loadOpenUITheme); already loaded means no second pass
+  const [openUITheme, setOpenUITheme] = useState<OpenUITheme | null>(() => cachedOpenUITheme());
+  // a phone screen cannot fit the long placeholder: it wrapped and was cut off
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 700px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 700px)");
+    const onChange = (e: MediaQueryListEvent): void => setNarrow(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const [showEdit, setShowEdit] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<Approval | null>(null);
   const [thinkingChars, setThinkingChars] = useState(0);
-  const [savedPrompts, setSavedPrompts] = useState<{ id: string; title: string; content: string }[]>([]);
+  const [savedPrompts, setSavedPrompts] = useState<Prompt[]>([]);
+  const [promptMatches, setPromptMatches] = useState<Prompt[]>([]);
+  const [promptIndex, setPromptIndex] = useState(0);
   const [pendingFiles, setPendingFiles] = useState<{ file: File; url: string }[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const callModeRef = useRef(false);
   const speakOnRef = useRef(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // follow new output only while the person is at the bottom; reading older messages is not interrupted
+  const stickToBottom = useRef(true);
 
   callModeRef.current = callMode;
   speakOnRef.current = speakOn;
@@ -80,25 +159,53 @@ export function ChatView({
   const loadOlder = async (): Promise<void> => {
     const oldest = messages[0];
     if (!oldest) return;
+    stickToBottom.current = false; // loading history upwards must not jump the view to the end
     const older = await api.messagesBefore(conversationId, oldest.created_at).catch(() => []);
     if (older.length > 0) setMessages((m) => [...older, ...m]);
   };
 
   useEffect(() => {
     api.prompts().then(setSavedPrompts).catch(() => setSavedPrompts([]));
+    // the markdown chunk and the dark OpenUI theme are the same chunk: load it now, while the
+    // messages load, and wrap the page as soon as it is in
+    if (!cachedOpenUITheme()) {
+      let alive = true;
+      void loadOpenUITheme().then((Theme) => { if (alive) setOpenUITheme(() => Theme); });
+      return () => { alive = false; };
+    }
+    return undefined;
   }, []);
+
+  const bootJob = useMemo(
+    () => boot.jobs.find((j) => j.conversation_id === conversationId && (j.status === "pending" || j.status === "running")) ?? null,
+    [boot.jobs, conversationId]
+  );
+  const runningJob = activeJob ?? bootJob;
 
   useEffect(() => {
     setLiveDelta("");
     setLiveTools([]);
-    setBusyJob(null);
-    setPendingApproval(null);
+    setFailure(null);
+    setPromptMatches([]);
     loadMessages();
+    setActiveJob(bootJob);
+    stickToBottom.current = true;
     // a pending approval may have been requested while this view was closed — restore it
     api.approvals("pending").then((rows) => {
       const mine = rows.find((r) => r.conversation_id === conversationId);
       if (mine) setPendingApproval(mine);
     }).catch(() => undefined);
+    // so does a job that failed while this view was closed: without this the conversation
+    // showed the question and then nothing (measured: first run on a broken model)
+    if (!bootJob) {
+      api.jobs().then((jobs) => {
+        const last = jobs.find((j) => j.conversation_id === conversationId);
+        if (last && (last.status === "error" || last.status === "cancelled")) {
+          const raw = String(last.result ?? "");
+          setFailure({ text: friendlyMessage(raw), cancelled: last.status === "cancelled", model: MODEL_ERROR.test(raw) || MODEL_ERROR.test(friendlyMessage(raw)) });
+        }
+      }).catch(() => undefined);
+    }
     return subscribe((event) => {
       if (event.type === "chat.message" && event.conversationId === conversationId) {
         setLiveDelta("");
@@ -109,7 +216,6 @@ export function ChatView({
           if (callModeRef.current) setTimeout(() => startListening(), 400);
         }
       }
-      if (event.type === "chat.accepted" && event.conversationId === conversationId) setBusyJob(event.jobId);
       if (event.type === "delta" && event.conversationId === conversationId) {
         setLiveDelta((d) => d + event.text);
         setThinkingChars(0);
@@ -118,10 +224,10 @@ export function ChatView({
       if ((event.type === "tool_start" || event.type === "tool_end") && event.conversationId === conversationId) {
         setLiveTools((tools) => {
           const idx = tools.findIndex((t) => t.tool === event.tool && t.result === undefined);
-          if (event.type === "tool_start") return [...tools, { tool: event.tool }];
+          if (event.type === "tool_start") return [...tools, { tool: event.tool, args: event.args }];
           if (idx >= 0) {
             const copy = [...tools];
-            copy[idx] = { tool: event.tool, result: event.result };
+            copy[idx] = { tool: event.tool, args: copy[idx].args, result: event.result };
             return copy;
           }
           return [...tools, { tool: event.tool, result: event.result }];
@@ -138,28 +244,42 @@ export function ChatView({
         setPendingApproval((p) => (p && p.id === event.id ? null : p));
       }
       if (event.type === "queue.update" && event.job.conversation_id === conversationId) {
-        if (event.job.status === "done" || event.job.status === "error" || event.job.status === "cancelled") {
-          setBusyJob(null);
+        const st = event.job.status;
+        if (st === "pending" || st === "running") {
+          setActiveJob(event.job);
+        } else {
+          setActiveJob(null);
           setLiveTools([]);
           loadMessages();
         }
       }
+      // the server reports every failed job here; it used to be ignored, so a broken model left
+      // the conversation looking as if nothing had happened
+      if (event.type === "chat.error" && event.conversationId === conversationId) {
+        const text = friendlyMessage(event.error);
+        // "is this the model's fault" is judged on the raw error: the readable text keeps only
+        // the last line of it ("model 'x' not found")
+        setFailure({ text, cancelled: /중단|cancel/i.test(event.error), model: MODEL_ERROR.test(event.error) || MODEL_ERROR.test(text) });
+        setLiveDelta("");
+        setLiveTools([]);
+        setThinkingChars(0);
+        setActiveJob(null);
+      }
+      // the bot handed the browser to the person: the panel is where they do their part
+      if (event.type === "takeover.started" && event.botId === bot?.id) { setTakeover(true); setLiveScreen(true); }
+      if (event.type === "takeover.ended" && event.botId === bot?.id) setTakeover(false);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, liveDelta, liveTools.length]);
-
-  const jobForConv = useMemo(
-    () => boot.jobs.find((j) => j.conversation_id === conversationId && (j.status === "pending" || j.status === "running")),
-    [boot.jobs, conversationId]
-  );
-
+    const el = messagesRef.current;
+    if (!el || !stickToBottom.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, liveDelta, liveTools.length, Boolean(liveDelta)]);
 
   async function handleVoiceApproval(approval: { id: string; tool: string }): Promise<void> {
-    const ask = `\ub3c4\uad6c ${approval.tool}\uc744 \uc2e4\ud589\ud560\uae4c\uc694? \uc74c\uc73c\ub85c \ub2f5\ud574\uc8fc\uc138\uc694. \ud5c8\uc6a9\uac19\uc73c\uba74 \ud558\uac83\uc74c, \uac70\ubd80\uac19\uc73c\uba74 \uc544\ub2c8\uac83\uc74c`;
+    const ask = "\ub3c4\uad6c " + approval.tool + "\uc744 \uc2e4\ud589\ud560\uae4c\uc694? \uc74c\uc73c\ub85c \ub2f5\ud574\uc8fc\uc138\uc694. \ud5c8\uc6a9\uac19\uc73c\uba74 \ud558\uac83\uc74c, \uac70\ubd80\uac19\uc73c\uba74 \uc544\ub2c8\uac83\uc74c";
     speak(ask);
     await new Promise((r) => setTimeout(r, Math.max(3000, ask.length * 100)));
     const Ctor = getRecognition();
@@ -190,9 +310,11 @@ export function ChatView({
     const content = text.trim();
     if (!content && pendingFiles.length === 0) return;
     setInput("");
+    setPromptMatches([]);
     setLiveDelta("");
     setThinkingChars(0);
     setLiveTools([]);
+    setFailure(null);
     let attachments: { path: string; name?: string; contentType?: string }[] | undefined;
     try {
       if (pendingFiles.length > 0) {
@@ -203,7 +325,8 @@ export function ChatView({
       setPendingFiles([]);
       await api.sendMessage(conversationId, content, attachments);
     } catch (e) {
-      setLiveDelta(`전송 실패: ${e instanceof Error ? e.message : String(e)}`);
+      setInput(content); // a send that fails must not eat the draft
+      throw e; // ErrorToast says why
     }
   }
 
@@ -249,7 +372,8 @@ export function ChatView({
   function startListening(): void {
     const Ctor = getRecognition();
     if (!Ctor) {
-      setLiveDelta("이 브라우저는 음성 인식을 지원하지 않습니다 (Chrome/Edge 권장)");
+      flashNote("이 브라우저는 음성 인식을 지원하지 않습니다 (Chrome/Edge 권장)");
+      setCallMode(false);
       return;
     }
     const rec = new Ctor();
@@ -291,16 +415,45 @@ export function ChatView({
     }
   }
 
-  if (!conv) return <div className="page muted">대화를 찾을 수 없습니다</div>;
+  // "/": offer saved prompts while the slash word is being typed. It used to paste the first
+  // saved prompt the moment "/" was typed, so the others could never be chosen.
+  const updatePromptMatches = (value: string): void => {
+    const word = value.startsWith("/") ? value.slice(1) : null;
+    if (savedPrompts.length > 0 && word !== null && !/\s/.test(word)) {
+      setPromptMatches(savedPrompts.filter((p) => p.title.toLowerCase().startsWith(word.toLowerCase())));
+      setPromptIndex(0);
+    } else {
+      setPromptMatches([]);
+    }
+  };
+  const pickPrompt = (p: Prompt): void => {
+    setInput(p.content);
+    setPromptMatches([]);
+    inputRef.current?.focus();
+  };
 
-  return (
+  if (!conv) return <div className="page muted">대화를 찾을 수 없습니다</div>;
+  const ready = openUITheme !== null;
+
+  const approvalArgs = (() => {
+    try { return pendingApproval ? (JSON.parse(pendingApproval.args ?? "{}") as Record<string, unknown>) : {}; } catch { return {}; }
+  })();
+  const isDM = conv.kind !== "channel";
+  const paused = bot?.status === "paused";
+  // shown only for the permissive preset: the person should know this bot runs tools unasked
+  const workshop = bot?.policy_preset === "workshop";
+
+  const page = (
     <div className="chat-page">
+      <MarkdownReadyContext.Provider value={ready}>
       <header className="chat-header">
         <div className="chat-title">
-          {conv.kind === "channel" ? "#" : botsInConv[0]?.emoji ?? "🤖"} {conv.title ?? botsInConv.map((b) => b.name).join(", ")}
-          <span className={`badge ${bot?.status === "paused" ? "warn" : "ok"}`}>
-            {bot?.status === "paused" ? "일시정지" : "활동 중"}
-          </span>
+          {/* a direct conversation is with the bot: its name, not the topic of the first exchange */}
+          {isDM ? <>{bot?.emoji ?? "🤖"} {bot?.name ?? "봇"}</> : <># {conv.title ?? "채널"}</>}
+          {bot && (
+            <span className={`badge ${paused ? "warn" : "ok"}`}>{paused ? "일시정지" : "활동 중"}</span>
+          )}
+          {workshop && <span className="badge warn" title="이 봇은 '로컬 작업장' 정책입니다: 터미널·파일 쓰기·파이썬 실행을 묻지 않고 합니다. 봇 편집에서 바꿀 수 있습니다.">터미널 자동 허용</span>}
           {bot && (
             <span className="muted small">
               {boot.providers.find((p) => p.id === bot.provider_id)?.name
@@ -312,23 +465,22 @@ export function ChatView({
         </div>
         <div className="chat-actions">
           {bot && (
-            <button className="icon-btn" title={bot.status === "paused" ? "재개" : "일시정지"} onClick={async () => { await api.patchBot(bot.id, { status: bot.status === "paused" ? "active" : "paused" }); refresh(); }}>
-              {bot.status === "paused" ? "▶" : "⏸"}
+            <button className="icon-btn" title={paused ? "재개" : "일시정지"} onClick={() => void api.patchBot(bot.id, { status: paused ? "active" : "paused" }).then(refresh)}>
+              {paused ? "▶" : "⏸"}
             </button>
           )}
-          {bot && conv.kind === "dm" && (
+          {bot && isDM && (
             <button
               className="icon-btn"
               title="이 대화에서 스킬 배우기 — 완성된 절차를 로컬 모델로 증류해 제안"
               onClick={async () => {
-                setSkillNote("분석 중…");
-                const r = await api.proposeSkill(conversationId).catch((e) => ({ ok: false, error: String(e.message ?? e) }) as const);
-                setSkillNote(r.ok ? `제안 완료: ${r.proposal?.name} — 설정 → 스킬 학습에서 검토` : r.error ?? "제안 실패");
-                setTimeout(() => setSkillNote(""), 6000);
+                flashNote("분석 중…");
+                const r = await api.proposeSkill(conversationId).catch((e) => ({ ok: false, error: friendlyMessage(e instanceof Error ? e.message : String(e)) }) as const);
+                flashNote(r.ok ? `제안 완료: ${r.proposal?.name} — 설정 → 스킬 학습에서 검토` : r.error ?? "제안 실패");
               }}
             >🎓</button>
           )}
-          {skillNote && <span className="muted small">{skillNote}</span>}
+          {note && <span className="muted small header-note">{note}</span>}
           {bot && <button className={`icon-btn ${speakOn ? "on" : ""}`} title="응답 읽어주기" onClick={() => setSpeakOn(!speakOn)}>🔊</button>}
           {bot && <button className={`icon-btn ${liveScreen ? "on" : ""}`} title="라이브 브라우저 — 봇 화면 보기·제어권 이관" onClick={() => setLiveScreen(!liveScreen)}>🖥️</button>}
           {bot && <button className={`icon-btn call ${callMode ? "on" : ""}`} title="통화" onClick={toggleCall}>📞</button>}
@@ -345,17 +497,48 @@ export function ChatView({
         </div>
       )}
 
+      {/* a paused bot keeps its queue: say so, instead of showing "대기 중…" with no reason */}
+      {paused && (
+        <div className="call-banner paused-banner" role="status">
+          ⏸ 이 봇은 일시정지 상태입니다. 보낸 메시지는 재개할 때까지 대기열에 쌓입니다.
+          <button className="btn small primary" onClick={() => void api.patchBot(bot!.id, { status: "active" }).then(refresh)}>▶ 지금 재개</button>
+        </div>
+      )}
+
       {pendingApproval && (
         <div className="call-banner approval-banner">
-          🔒 {pendingApproval.tool} 실행 승인 대기 중
-          <span className="muted small">{pendingApproval.args?.slice(0, 80)}</span>
-          <button className="btn primary small" onClick={async () => { await api.approveTool(pendingApproval.id).catch(() => undefined); setPendingApproval(null); }}>승인</button>
-          <button className="btn danger small" onClick={async () => { await api.denyTool(pendingApproval.id).catch(() => undefined); setPendingApproval(null); }}>거부</button>
+          {pendingApproval.tool === "computer.request_secret" ? (
+            <SecretApproval
+              approval={pendingApproval}
+              onDone={() => { setPendingApproval(null); loadMessages(); }}
+            />
+          ) : (
+            <>
+              <span>
+                {pendingApproval.tool === "computer.request_help"
+                  ? <>🙋 봇이 도움을 요청합니다 — <strong>{String(approvalArgs.reason ?? "")}</strong> <span className="muted small">승인하면 라이브 브라우저가 열리고, 그 단계를 직접 한 뒤 반납하면 봇이 이어서 진행합니다.</span></>
+                  : <>🔒 <code>{pendingApproval.tool}</code> 실행 승인 대기 중 <span className="muted small">{toolSummary(pendingApproval.tool, approvalArgs)}</span></>}
+              </span>
+              <button className="btn primary small" onClick={() => void api.approveTool(pendingApproval.id).then(() => setPendingApproval(null))}>
+                {pendingApproval.tool === "computer.request_help" ? "내가 직접 하겠습니다" : "승인"}
+              </button>
+              <button className="btn danger small" onClick={() => void api.denyTool(pendingApproval.id).then(() => setPendingApproval(null))}>
+                {pendingApproval.tool === "computer.request_help" ? "할 수 없음" : "거부"}
+              </button>
+            </>
+          )}
         </div>
       )}
 
       <div className={`chat-body ${showMemory ? "with-panel" : ""}`}>
-        <div className="messages">
+        <div
+          className="messages"
+          ref={messagesRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stickToBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 80;
+          }}
+        >
           {messages.length >= 60 && (
             <div className="load-more">
               <button className="btn small" onClick={() => void loadOlder()}>이전 메시지 불러오기</button>
@@ -363,26 +546,43 @@ export function ChatView({
           )}
           {messages.length === 0 && (
             <div className="muted empty-chat">
-              첫 메시지를 보내보세요. 모델 키 없이는 mock 봇이 도구 흐름을 시연합니다.
+              첫 메시지를 보내보세요.
               <br />
-              예: "terminal 로 run 해줘", "https://example.com fetch 해줘", "이것 좀 remember 해줘"
+              {bot && !bot.provider_id && !boot.providers.some((p) => p.is_default === 1)
+                ? <>모델이 연결되지 않아 아직 mock 봇입니다 — 도구 흐름을 시연합니다. 실제 모델은 <b>설정 · 관리 → 설정</b>에서 연결하세요. 예: "terminal 로 run 해줘", "이것 좀 remember 해줘"</>
+                : <>무엇을 도와줄까요? 예: "이것 좀 기억해줘", "오늘 AI 뉴스 찾아줘", "파이썬으로 이것 계산해줘"</>}
             </div>
           )}
           {messages.map((m) => (
             <MessageRow key={m.id} m={m} bots={boot.bots} onAction={handleUiAction} />
           ))}
           {liveTools.map((t, i) => (
-            <ToolCard key={`live-${i}-${t.tool}`} name={t.tool} result={t.result} pending={t.result === undefined} />
+            <ToolCard key={`live-${i}-${t.tool}`} name={t.tool} args={t.args} result={t.result} pending={t.result === undefined} onAction={handleUiAction} />
           ))}
-          {(liveDelta || busyJob || jobForConv || thinkingChars > 0) && (
+          {(liveDelta || runningJob || thinkingChars > 0) && (
             <div className="msg assistant">
-              <div className="bubble typing">{liveDelta || (thinkingChars > 0 ? `🧠 생각 중… (${thinkingChars.toLocaleString()}자)` : "…")}</div>
+              <div className="avatar">{bot?.emoji ?? "🤖"}</div>
+              <div className={`bubble typing ${liveDelta ? "md" : ""}`}>
+                {liveDelta ? <MessageText text={liveDelta} /> : thinkingChars > 0 ? `🧠 생각 중… (${thinkingChars.toLocaleString()}자)` : "…"}
+                {liveDelta && <span className="caret" />}
+              </div>
+              {runningJob && (
+                <button className="btn small stop-btn" title="이 응답을 중지합니다" onClick={() => void api.cancelJob(runningJob.id)}>■ 중지</button>
+              )}
             </div>
           )}
-          {jobForConv && !liveDelta && (
-            <div className="muted small queue-line">
-              큐: {jobForConv.status === "pending" ? "대기 중" : "실행 중"}…
-              <button className="btn small danger" onClick={() => void api.cancelJob(jobForConv.id)}>취소</button>
+          {!liveDelta && runningJob && runningJob.status === "pending" && (
+            <div className="muted small queue-line">다른 작업이 끝나면 시작합니다…</div>
+          )}
+          {failure && (
+            <div className={`msg failure ${failure.cancelled ? "cancelled" : ""}`} role={failure.cancelled ? "status" : "alert"}>
+              <div className="bubble">
+                <strong>{failure.cancelled ? "■ 중단했습니다" : "⚠️ 응답하지 못했습니다"}</strong>
+                <div className="small">{failure.text}</div>
+                {!failure.cancelled && failure.model && (
+                  <button className="btn small" onClick={onOpenSettings}>모델 설정으로 →</button>
+                )}
+              </div>
             </div>
           )}
           <div ref={bottomRef} />
@@ -393,6 +593,7 @@ export function ChatView({
             computerId={bot.computer_id ?? boot.computers[0]?.id ?? ""}
             botId={bot.id}
             botName={bot.name}
+            takeoverActive={takeover}
             onClose={() => setLiveScreen(false)}
           />
         )}
@@ -414,21 +615,33 @@ export function ChatView({
         <button className={`icon-btn mic ${listening ? "on" : ""}`} title="받아쓰기" onClick={() => (listening ? recognitionRef.current?.stop() : startListening())}>
           🎤
         </button>
+        {promptMatches.length > 0 && (
+          <div className="prompt-picker" role="listbox" aria-label="저장된 프롬프트">
+            {promptMatches.map((p, i) => (
+              <button
+                key={p.id}
+                type="button"
+                role="option"
+                aria-selected={i === promptIndex}
+                className={`prompt-item ${i === promptIndex ? "active" : ""}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pickPrompt(p)}
+              >
+                <strong>/{p.title}</strong>
+                <span className="muted small">{p.content.slice(0, 80)}</span>
+              </button>
+            ))}
+            <div className="muted small prompt-hint">↑↓ 선택 · Enter 로 입력란에 넣기 · Esc 닫기</div>
+          </div>
+        )}
         <textarea
+          ref={inputRef}
           value={input}
-          placeholder={listening ? "듣고 있습니다…" : "메시지 입력 (Enter 전송, 이미지 붙여넣기 가능)"}
+          placeholder={listening ? "듣고 있습니다…" : narrow ? "메시지 입력" : savedPrompts.length > 0 ? "메시지 입력 (Enter 전송 · / 로 저장한 프롬프트)" : "메시지 입력 (Enter 전송, 이미지 붙여넣기 가능)"}
           onChange={(e) => {
-                setInput(e.target.value);
-                // / autocomplete: insert first matching saved prompt
-                const v = e.target.value;
-                if (v.startsWith("/") && savedPrompts.length > 0) {
-                  const match = savedPrompts.find((p) => p.title.toLowerCase().startsWith(v.slice(1).toLowerCase()));
-                  if (match) {
-                    setInput(match.content);
-                    return;
-                  }
-                }
-              }}
+            setInput(e.target.value);
+            updatePromptMatches(e.target.value);
+          }}
           onPaste={(e) => {
             const files = [...(e.clipboardData?.files ?? [])];
             if (files.length > 0) {
@@ -437,6 +650,14 @@ export function ChatView({
             }
           }}
           onKeyDown={(e) => {
+            // Enter that confirms a hangul/ime composition is not "send"
+            if (e.nativeEvent.isComposing) return;
+            if (promptMatches.length > 0) {
+              if (e.key === "ArrowDown") { e.preventDefault(); setPromptIndex((i) => (i + 1) % promptMatches.length); return; }
+              if (e.key === "ArrowUp") { e.preventDefault(); setPromptIndex((i) => (i - 1 + promptMatches.length) % promptMatches.length); return; }
+              if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickPrompt(promptMatches[promptIndex]); return; }
+              if (e.key === "Escape") { e.preventDefault(); setPromptMatches([]); return; }
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void send(e.currentTarget.value);
@@ -452,12 +673,65 @@ export function ChatView({
             {pendingFiles.map((f, i) => (
               <span key={f.url} className="attach-chip">
                 <img src={f.url} alt={f.file.name} />
-                <button className="attach-x" onClick={() => setPendingFiles((p) => p.filter((_, j) => j !== i))}>×</button>
+                <button className="attach-x" onClick={() => { URL.revokeObjectURL(f.url); setPendingFiles((p) => p.filter((_, j) => j !== i)); }}>×</button>
               </span>
             ))}
           </div>
         )}
       </footer>
+      </MarkdownReadyContext.Provider>
+    </div>
+  );
+  // once the chunk is in, the whole chat sits under the dark OpenUI theme (code blocks, cards)
+  return openUITheme ? React.createElement(openUITheme, null, page) : page;
+}
+
+/** The approval card for one secret field: the value goes to the page's input, never to the model. */
+function SecretApproval({ approval, onDone }: { approval: Approval; onDone: () => void }): JSX.Element {
+  const [value, setValue] = useState("");
+  let args: { label?: string } = {};
+  try { args = JSON.parse(approval.args ?? "{}") as { label?: string }; } catch { /* show the generic label */ }
+  return (
+    <>
+      <span>🔑 봇이 필요로 하는 값: <strong>{args.label ?? "기밀 값"}</strong> — 여기에 입력한 값은 페이지의 해당 칸으로 바로 들어가고, 봇은 보지 못합니다.</span>
+      <input
+        type="password"
+        autoComplete="off"
+        placeholder={args.label ?? "기밀 값"}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        style={{ width: 200 }}
+      />
+      <button
+        className="btn primary small"
+        disabled={!value}
+        onClick={() => void api.browserSecret(approval.id, value).then(onDone)}
+      >
+        입력하고 계속
+      </button>
+      <button className="btn danger small" onClick={() => void api.denyTool(approval.id).then(onDone)}>거부</button>
+    </>
+  );
+}
+
+function FeedbackRow({ m }: { m: Message }): JSX.Element {
+  // the pressed button has to stay pressed: nothing on screen used to change after a click
+  const [mine, setMine] = useState<"up" | "down" | null>(m.feedback ?? null);
+  const rate = async (rating: "up" | "down"): Promise<void> => {
+    const next = mine === rating ? null : rating;
+    setMine(next);
+    try {
+      const r = await api.sendFeedback(m.id, m.conversation_id, m.bot_id, rating);
+      setMine(r.removed ? null : r.rating ?? next);
+    } catch (e) {
+      setMine(m.feedback ?? null);
+      throw e;
+    }
+  };
+  return (
+    <div className="feedback-row">
+      <button className={`icon-btn feedback ${mine === "up" ? "on" : ""}`} title="좋아요" aria-pressed={mine === "up"} onClick={() => void rate("up")}>👍</button>
+      <button className={`icon-btn feedback ${mine === "down" ? "on" : ""}`} title="별로예요" aria-pressed={mine === "down"} onClick={() => void rate("down")}>👎</button>
     </div>
   );
 }
@@ -473,9 +747,31 @@ function MessageRow({ m, bots, onAction }: { m: Message; bots: Bootstrap["bots"]
     } catch {
       /* keep raw */
     }
-    return <ToolCard name={m.tool_name ?? "?"} result={result} onAction={onAction} />;
+    let args: Record<string, unknown> | undefined;
+    try {
+      args = m.tool_args ? (JSON.parse(m.tool_args) as Record<string, unknown>) : undefined;
+    } catch {
+      args = undefined;
+    }
+    return <ToolCard name={m.tool_name ?? "?"} args={args} result={result} onAction={onAction} />;
   }
   const bot = bots.find((b) => b.id === m.bot_id);
+  if (m.role === "user") {
+    // a routine/task/trigger is the platform talking to the bot: show what started the run,
+    // not what looks like a message from the person prefixed with "[routine: */5 * * * *]".
+    // These rows carry the bot's id, so they are recognised by their text, not by "no bot".
+    const automation = automationOf(m);
+    if (automation) {
+      return (
+        <div className="msg automation">
+          <details>
+            <summary>{automation.label}</summary>
+            <pre className="small">{automation.detail}</pre>
+          </details>
+        </div>
+      );
+    }
+  }
   if (m.role === "user" && !m.bot_id) {
     let attachments: { path: string; name?: string }[] = [];
     try {
@@ -490,7 +786,8 @@ function MessageRow({ m, bots, onAction }: { m: Message; bots: Bootstrap["bots"]
           {attachments.length > 0 && (
             <div className="attach-row">
               {attachments.map((a) => (
-                <img key={a.path} className="attach-thumb" src={`/api/media/${a.path}`} alt={a.name ?? "첨부 이미지"} />
+                // through mediaUrl: with an access token set, a bare path is refused and the thumbnail breaks
+                <img key={a.path} className="attach-thumb" src={mediaUrl(`/api/media/${a.path}`)} alt={a.name ?? "첨부 이미지"} />
               ))}
             </div>
           )}
@@ -503,18 +800,13 @@ function MessageRow({ m, bots, onAction }: { m: Message; bots: Bootstrap["bots"]
   return (
     <div className="msg assistant">
       <div className="avatar">{bot?.emoji ?? "🤖"}</div>
-      <div className="bubble">{m.content || <span className="muted">(도구 호출 턴)</span>}</div>
-      {m.content && (
-        <div className="feedback-row">
-          <button className="icon-btn feedback" title="좋아요" onClick={() => void api.sendFeedback(m.id, m.conversation_id, m.bot_id, "up").catch(() => undefined)}>👍</button>
-          <button className="icon-btn feedback" title="별로예요" onClick={() => void api.sendFeedback(m.id, m.conversation_id, m.bot_id, "down").catch(() => undefined)}>👎</button>
-        </div>
-      )}
+      <div className="bubble md">{m.content ? <MessageText text={m.content} /> : <span className="muted">(도구 호출 턴)</span>}</div>
+      {m.content && <FeedbackRow m={m} />}
     </div>
   );
 }
 
-function ToolCard({ name, result, pending, onAction }: { name: string; result?: unknown; pending?: boolean; onAction?: (event: UiActionEvent) => void }): JSX.Element {
+function ToolCard({ name, args, result, pending, onAction }: { name: string; args?: Record<string, unknown>; result?: unknown; pending?: boolean; onAction?: (event: UiActionEvent) => void }): JSX.Element {
   const [open, setOpen] = useState(false);
   const mediaPaths: string[] = [];
   if (result && typeof result === "object") {
@@ -522,22 +814,49 @@ function ToolCard({ name, result, pending, onAction }: { name: string; result?: 
       if (typeof value === "string" && value.startsWith("/api/media/")) mediaPaths.push(value);
     }
   }
+  const failed = Boolean(result && typeof result === "object" && (result as { error?: unknown }).error);
+  const summary = toolSummary(name, args);
+
+  // a question to the person is not a tool call to collapse: show it, with its choices
+  if (name === "ask_person") {
+    const question = String(args?.question ?? "");
+    const options = String(args?.options ?? "").split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+    const asked = Boolean(result && typeof result === "object" && (result as { asked?: unknown }).asked);
+    return (
+      <div className={`tool-card ask-card ${failed ? "error" : ""}`}>
+        <div className="ask-q">🙋 <strong>봇의 질문</strong> — {question || "질문을 준비하는 중…"}</div>
+        {options.length > 0 && (
+          <div className="chips">
+            {options.map((o) => <span key={o} className="chip static">{o}</span>)}
+          </div>
+        )}
+        <div className="muted small">
+          {pending ? "질문을 보내는 중…" : asked ? "아래 입력란에 답하면 봇이 이어서 진행합니다." : failed ? "질문이 전달되지 않았습니다 (승인되지 않음)." : ""}
+        </div>
+      </div>
+    );
+  }
+
   // Generative UI: render OpenUI Lang output as rich components
   if (name === "ui.render" && result && typeof result === "object") {
     const r = result as { rendered?: boolean; code?: string };
     if (r.rendered && r.code) {
       return (
         <div className="genui-wrapper">
-          <GenUICard code={r.code} onAction={onAction} />
+          <React.Suspense fallback={<div className="genui-card md-loading" aria-busy="true" />}>
+            <GenUICard code={r.code} onAction={onAction} />
+          </React.Suspense>
         </div>
       );
     }
   }
   return (
-    <div className={`tool-card ${pending ? "pending" : ""}`}>
-      <button className="tool-head" onClick={() => setOpen(!open)}>
-        <span className="tool-icon">🔧</span> {name} {pending ? "실행 중…" : ""}
+    <div className={`tool-card ${pending ? "pending" : ""} ${failed ? "error" : ""}`}>
+      <button className="tool-head" onClick={() => setOpen(!open)} title={summary ?? name}>
+        <span className="tool-icon">{pending ? "⏳" : failed ? "⚠️" : "🔧"}</span> {name}{pending ? " 실행 중…" : ""}
       </button>
+      {/* the call itself (command, code, page) is what a person wants to see; it used to be hidden */}
+      {summary && !pending && <pre className="tool-summary">{summary.length > 400 ? summary.slice(0, 400) + " …" : summary}</pre>}
       {mediaPaths.map((p) => (
         <img key={p} className="attachment" src={mediaUrl(p)} alt={`${name} 결과 이미지`} />
       ))}

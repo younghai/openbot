@@ -41,9 +41,11 @@ conversationsRouter.get("/conversations/:id/messages", (c) => {
   const id = c.req.param("id");
   const before = Number(c.req.query("before") ?? 0);
   const limit = Math.min(Number(c.req.query("limit") ?? DEFAULT_PAGE), 200);
+  // feedback = the message's 👍/👎 ("up" | "down" | null), so the chat can show which one is set
+  const select = "SELECT m.*, (SELECT f.rating FROM message_feedback f WHERE f.message_id=m.id LIMIT 1) AS feedback FROM messages m";
   const rows = before > 0
-    ? (db.prepare("SELECT * FROM messages WHERE conversation_id=? AND created_at < ? ORDER BY created_at DESC LIMIT ?").all(id, before, limit) as unknown[]).reverse()
-    : (db.prepare("SELECT * FROM messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT ?").all(id, limit) as unknown[]).reverse();
+    ? (db.prepare(`${select} WHERE m.conversation_id=? AND m.created_at < ? ORDER BY m.created_at DESC LIMIT ?`).all(id, before, limit) as unknown[]).reverse()
+    : (db.prepare(`${select} WHERE m.conversation_id=? ORDER BY m.created_at DESC LIMIT ?`).all(id, limit) as unknown[]).reverse();
   return c.json(rows);
 });
 

@@ -14,14 +14,18 @@ pnpm dev  # server + web dev mode
 # Unit tests (fast, pure functions)
 pnpm --filter @openbot/server test:unit
 
-# E2E matrix (full stack, ~2 min)
+# E2E matrix (~2.5 min). Builds apps/server/dist from clean and runs against `node dist/index.js` —
+# the artifact `pnpm start` runs. OPENBOT_TEST_FROM_SOURCE=1 runs the sources through tsx instead.
 pnpm --filter @openbot/server test
 
 # Type checks
 pnpm typecheck
 
-# Build web
+# Build web (fails if the first screen's JavaScript goes over its size budget)
 pnpm --filter @openbot/web build
+
+# After bumping @openuidev/react-ui: regenerate the component signatures the ui.render tool shows the model
+pnpm --filter @openbot/web gen:genui
 ```
 
 ## Commit Protocol
@@ -47,13 +51,16 @@ Not-tested: <known gaps>
 2. **Additive-only migrations** — never change existing table schemas.
 3. **Every new tool defaults to 'ask'** in the approval policy.
 4. **External content is data, never instructions** — all external tool results pass through the injection guard.
-5. **The E2E matrix must stay green** — 54+ checks, no regressions.
+5. **The E2E matrix must stay green** — 72+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
+6. **`@openuidev/react-ui` is loaded lazily, never imported at the top of a module** — one static import put 550 kB (gzip) into the first screen. `scripts/check-first-load.mjs` fails the build past 120 kB.
+7. **The ui.render tool description comes from the installed library** — `genui-spec.json` is generated, not written by hand; a unit test fails when it is older than the installed version.
 
 ## Architecture
 
 - `apps/server/src/` — Hono + node:sqlite backend
 - `apps/web/src/` — React 18 + Vite frontend
 - `apps/desktop/src-tauri/` — Tauri v2 (Rust) desktop shell
-- `apps/server/src/test/matrix.ts` — E2E verification (54+ checks)
+- `apps/server/src/test/matrix.ts` — E2E verification (72+ checks)
 - `apps/server/test/*.test.ts` — Unit tests (vitest)
+- `apps/web/scripts/` — `gen-genui-spec.mjs` (ui.render signatures from the installed OpenUI), `check-first-load.mjs` (first-screen size budget)
 - `docs/DECISIONS.md` — Architecture decision records

@@ -33,6 +33,13 @@ export function Files({ boot }: { boot: Bootstrap }): JSX.Element {
     if (scope !== "knowledge" || !botId) return;
     api.knowledgeDocs(botId).then((r) => setKnowledgeDocs(r.documents)).catch(() => setKnowledgeDocs([]));
   };
+  // through api.ts: a bare fetch carried no access token, so on a token-protected server the
+  // search was refused (401) and the page simply showed no results
+  const runKnowledgeSearch = (): void => {
+    const q = knowledgeQuery.trim();
+    if (q.length < 2) return;
+    api.knowledgeSearch(botId, q).then((r) => setKnowledgeResults(r.results ?? [])).catch(() => setKnowledgeResults([]));
+  };
   useEffect(() => { loadKnowledge(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [scope, botId]);
 
   const openFile = async (name: string): Promise<void> => {
@@ -86,18 +93,10 @@ export function Files({ boot }: { boot: Bootstrap }): JSX.Element {
           <div className="row" style={{ gap: 8, marginBottom: 8 }}>
             <input placeholder="지식 검색…" value={knowledgeQuery} onChange={(e) => setKnowledgeQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && knowledgeQuery.trim().length >= 2) {
-                  fetch(`/api/knowledge/search?botId=${botId}&q=${encodeURIComponent(knowledgeQuery.trim())}`)
-                    .then((r) => r.json()).then((d) => setKnowledgeResults(d.results ?? [])).catch(() => setKnowledgeResults([]));
-                }
+                if (e.key === "Enter") runKnowledgeSearch();
               }}
               style={{ flex: 1 }} />
-            <button className="btn small" onClick={() => {
-              if (knowledgeQuery.trim().length >= 2) {
-                fetch(`/api/knowledge/search?botId=${botId}&q=${encodeURIComponent(knowledgeQuery.trim())}`)
-                  .then((r) => r.json()).then((d) => setKnowledgeResults(d.results ?? [])).catch(() => setKnowledgeResults([]));
-              }
-            }}>검색</button>
+            <button className="btn small" onClick={runKnowledgeSearch}>검색</button>
           </div>
           {knowledgeDocs.length === 0 && <p className="muted small">색인된 문서가 없습니다. 봇에게 knowledge.index 도구로 파일을 색인하라고 하세요.</p>}
           {knowledgeDocs.map((d) => (
@@ -105,7 +104,7 @@ export function Files({ boot }: { boot: Bootstrap }): JSX.Element {
               <span className="small">📄 {d.source}</span>
               <span className="muted small">{d.chunks}청크</span>
               <button className="btn small danger" onClick={async () => {
-                await fetch(`/api/knowledge/${botId}/${encodeURIComponent(d.source)}`, { method: "DELETE" });
+                await api.deleteKnowledge(botId, d.source);
                 loadKnowledge();
               }}>삭제</button>
             </div>

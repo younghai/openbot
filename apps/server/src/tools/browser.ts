@@ -114,6 +114,25 @@ async function closeSession(key: string): Promise<void> {
   await s.browser.close().catch(() => undefined);
 }
 
+/**
+ * 봇이 삭제될 때: 그 봇의 브라우저 세션을 닫고 로그인 프로필(쿠키·로그인 상태)을 지운다.
+ * 워크스페이스 파일은 사용자 데이터이므로 건드리지 않는다.
+ */
+export async function disposeBotBrowser(botId: string): Promise<void> {
+  for (const key of [...sessions.keys()]) {
+    if (key.endsWith(`:${botId}`)) await closeSession(key);
+  }
+  const root = path.join(DATA_DIR, "browser-profiles");
+  try {
+    for (const computer of fs.readdirSync(root)) {
+      const dir = path.join(root, computer, botId);
+      if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  } catch {
+    /* no profiles were ever created */
+  }
+}
+
 async function shoot(page: PwPage): Promise<string> {
   await fsp.mkdir(MEDIA_DIR, { recursive: true });
   const rel = `browser-${Date.now()}.png`;

@@ -39,7 +39,8 @@ filesRouter.get("/files", (c) => {
     const root = resolveScope(c.req.query("scope") ?? "memory", c.req.query("computerId") || undefined, c.req.query("botId") || undefined);
     const sub = c.req.query("path") ?? "";
     const dir = sub ? safeWorkspacePath(root, sub) : root;
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).map((e) => ({
+    // ".openbot_*" is the platform's own plumbing (the interpreter's runner script), not the person's data
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.startsWith(".openbot_")).map((e) => ({
       name: e.name,
       type: e.isDirectory() ? "dir" : "file",
       size: e.isDirectory() ? 0 : fs.statSync(path.join(dir, e.name)).size,

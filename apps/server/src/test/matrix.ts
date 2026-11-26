@@ -43,8 +43,13 @@ async function api(p: string, init?: RequestInit): Promise<{ status: number; bod
 }
 
 async function startServer(): Promise<void> {
-  const tsxBin = path.resolve(here, "../../node_modules/.bin/tsx");
-  server = spawn(tsxBin, [path.join(here, "..", "index.ts")], {
+  // The server under test is the compiled artifact, which is what `pnpm start` runs. Started from
+  // the sources through tsx, a resource missing from dist passed every check here while
+  // `node dist/index.js` could not start. OPENBOT_TEST_FROM_SOURCE=1 starts the sources instead.
+  const fromSource = process.env.OPENBOT_TEST_FROM_SOURCE === "1";
+  const command = fromSource ? path.resolve(here, "../../node_modules/.bin/tsx") : process.execPath;
+  const entry = fromSource ? path.join(here, "..", "index.ts") : path.join(here, "..", "..", "dist", "index.js");
+  server = spawn(command, [entry], {
     cwd: here,
     env: { ...process.env, OPENBOT_PORT: String(PORT), OPENBOT_HOST: "127.0.0.1", OPENBOT_DATA_DIR: dataDir, TELEGRAM_API_BASE: `http://127.0.0.1:${fixture.port}/tg`, OPENBOT_ARXIV_API_BASE: `http://127.0.0.1:${fixture.port}/arxiv/api/query`, OPENBOT_PUBMED_API_BASE: `http://127.0.0.1:${fixture.port}/pubmed/entrez/eutils`, OPENBOT_PROFILE_TEST_URL: `http://127.0.0.1:${fixture.port}/profile-test`, OPENBOT_SSRF_ALLOW_HOSTS: `127.0.0.1:${fixture.port}/profile-test` },
     stdio: ["ignore", "pipe", "pipe"],
@@ -101,7 +106,8 @@ async function approvePending(): Promise<void> {
   }
 }
 
-async function waitJobDone(jobId: string, timeoutMs = 120_000): Promise<"done" | "error" | "cancelled" | "timeout"> {
+type JobOutcome = "done" | "error" | "cancelled" | "timeout";
+async function waitJobDone(jobId: string, timeoutMs = 120_000): Promise<JobOutcome> {
   const ok = await waitFor(async () => {
     const r = await api(`/api/queue`);
     const job = (r.body as any[]).find((j) => j.id === jobId);
@@ -110,7 +116,7 @@ async function waitJobDone(jobId: string, timeoutMs = 120_000): Promise<"done" |
   if (!ok) return "timeout";
   const r = await api(`/api/queue`);
   const job = (r.body as any[]).find((j) => j.id === jobId);
-  return job.status;
+  return job.status as JobOutcome;
 }
 
 async function messagesOf(convId: string): Promise<any[]> {
@@ -141,6 +147,16 @@ await startServer();
 {
   const r = await api("/api/health");
   record("health", r.status === 200 && r.body.ok === true, JSON.stringify(r.body));
+}
+
+// 1b. a fresh install starts on the "safe" policy, and a tool that raises its own card is not asked twice
+{
+  const ps = await api("/api/tool-policies/presets");
+  const pol = (await api("/api/tool-policies")).body as { tool: string; mode: string }[];
+  const mode = (t: string): string | undefined => pol.find((r) => r.tool === t)?.mode;
+  record("fresh install: policy reads 'safe', self-gating tools are not gated again",
+    ps.body.current === "safe" && mode("ask_person") === "allow" && mode("computer.request_help") === "allow" && mode("computer.request_secret") === "allow" && mode("terminal.exec") === "ask" && mode("python.exec") === "ask",
+    `current=${ps.body.current} ask_person=${mode("ask_person")} request_help=${mode("computer.request_help")} request_secret=${mode("computer.request_secret")} terminal=${mode("terminal.exec")} python=${mode("python.exec")}`);
 }
 
 // 2. bot create + mock chat roundtrip
@@ -481,15 +497,18 @@ let fixProviderId = "";
     `presets=${(ps.body.presets ?? []).length} terminal=${term?.mode} job=${s.status} exit=${res?.exitCode}`);
 }
 
-// 17e. web search tool (keyless DuckDuckGo, real internet)
+// 17e. web search tool (keyless, real internet). DuckDuckGo answers repeated runs from one
+// address with its human-check page; the tool then answers from Wikipedia, so either source
+// proves the path — but an empty result is still a failure, whichever engine caused it.
 {
   const s = await send(alphaConv, "검색해줘: model context protocol 이 뭐야");
   const msgs = await messagesOf(alphaConv);
   const toolMsg = [...msgs].reverse().find((m) => m.role === "tool" && m.tool_name === "search.web");
   const res = toolMsg ? JSON.parse(toolMsg.tool_result) : null;
+  const source = res?.source as string | undefined;
   record("web search tool (keyless)",
-    s.status === "done" && (res?.results?.length ?? 0) >= 1 && typeof res.results[0].url === "string",
-    `results=${res?.results?.length ?? 0} first="${res?.results?.[0]?.title?.slice(0, 50) ?? ""}"`);
+    s.status === "done" && (res?.results?.length ?? 0) >= 1 && typeof res.results[0].url === "string" && (source === "duckduckgo" || source === "wikipedia"),
+    `source=${source ?? "none"} results=${res?.results?.length ?? 0} first="${res?.results?.[0]?.title?.slice(0, 50) ?? ""}"`);
 }
 
 // 17f. image attachment → multimodal content reaches the provider
@@ -1075,6 +1094,11 @@ let fixProviderId = "";
     record("computer use: 라이브 화면 스트리밍(WS jpeg)", gotFrame, `frames received=${gotFrame}`);
 
     // 🅔 ask_person + 🅗 routine.create + 트리거 + initiator 감사
+    // the bell listens for notification.new — ask_person used to broadcast a name nothing listened to
+    const wsAsk = new (await import("ws")).default(`ws://127.0.0.1:${PORT}/ws`);
+    let askNotified = false;
+    wsAsk.on("message", (d: Buffer) => { const m = JSON.parse(String(d)); if (m.type === "notification.new" && m.notification?.kind === "ask_person") askNotified = true; });
+    await new Promise((r) => wsAsk.on("open", r));
     const pAsk = await api(`/api/conversations/${uConv}/messages`, { method: "POST", body: JSON.stringify({ content: "askperson 실행해줘" }) });
     await waitJobDone((pAsk.body as any).jobId, 30_000);
     const notifs = await api("/api/notifications");
@@ -1094,10 +1118,130 @@ let fixProviderId = "";
       debugRows = auditNobody.body as any[];
     }
     record("능동 질문·루틴 쓰기·이벤트 트리거·initiator 감사",
-      Boolean(askNotif) && rcRes?.created === true && trig.status === 200 && (trig.body as any).fired >= 1 && Boolean(routineAudit),
-      `askNotif=${Boolean(askNotif)} routine=${rcRes?.created} fired=${(trig.body as any)?.fired} initiatorAudit=${Boolean(routineAudit)} nobodyRows=${debugRows.length} sample=${JSON.stringify(debugRows.slice(0, 2)).slice(0, 160)}`);
+      Boolean(askNotif) && askNotified && rcRes?.created === true && trig.status === 200 && (trig.body as any).fired >= 1 && Boolean(routineAudit),
+      `askNotif=${Boolean(askNotif)} askBellEvent=${askNotified} routine=${rcRes?.created} fired=${(trig.body as any)?.fired} initiatorAudit=${Boolean(routineAudit)} nobodyRows=${debugRows.length} sample=${JSON.stringify(debugRows.slice(0, 2)).slice(0, 160)}`);
+    wsAsk.close();
     }
   }
+}
+
+// 35. a template's policy belongs to that bot only
+{
+  const before = await api("/api/tool-policies/presets");
+  const modeOf = async (tool: string): Promise<string | undefined> => ((await api("/api/tool-policies")).body as { tool: string; mode: string }[]).find((r) => r.tool === tool)?.mode;
+  const terminalBefore = await modeOf("terminal.exec");
+  const t = await api("/api/bot-templates/data-analyst/create", { method: "POST", body: JSON.stringify({}) });
+  const wsBot = t.body.id as string;
+  const wsConv = t.body.conversationId as string;
+  // the template fires its first message — let it settle
+  await waitFor(async () => !((await api("/api/queue")).body as any[]).some((j) => j.bot_id === wsBot && ["pending", "running"].includes(j.status)), 60_000, "template first message settles");
+  const terminalAfter = await modeOf("terminal.exec");
+  const currentAfter = (await api("/api/tool-policies/presets")).body.current;
+  const presetOnBot = ((await api("/api/bootstrap")).body.bots as { id: string; policy_preset?: string | null }[]).find((b) => b.id === wsBot)?.policy_preset;
+
+  autoApprove = false;
+  // the workshop bot: a shell command runs with no approval card
+  const r1 = await api(`/api/conversations/${wsConv}/messages`, { method: "POST", body: JSON.stringify({ content: "terminal 로 run 해줘" }) });
+  const d1 = await waitJobDone(r1.body.jobId, 60_000);
+  await new Promise((r) => setTimeout(r, 800));
+  const wsTools = (await messagesOf(wsConv)).filter((m) => m.role === "tool" && m.tool_name === "terminal.exec");
+  const wsRan = d1 === "done" && wsTools.length > 0 && JSON.parse(wsTools[wsTools.length - 1].tool_result ?? "{}").exitCode === 0;
+  const wsAsked = ((await api("/api/approvals")).body as { conversation_id: string | null; tool: string }[]).some((a) => a.conversation_id === wsConv && a.tool === "terminal.exec");
+  // any other bot: the very same request still asks
+  const r2 = await api(`/api/conversations/${alphaConv}/messages`, { method: "POST", body: JSON.stringify({ content: "terminal 로 run 해줘" }) });
+  const otherAsked = await waitFor(async () => ((await api("/api/approvals?status=pending")).body as any[]).some((a) => a.conversation_id === alphaConv && a.tool === "terminal.exec"), 15_000, "other bot still asks");
+  for (const a of (await api("/api/approvals?status=pending")).body as { id: string }[]) await api(`/api/approvals/${a.id}/deny`, { method: "POST" });
+  await waitJobDone(r2.body.jobId, 30_000);
+  autoApprove = true;
+  record("template policy is per-bot (one workshop bot does not loosen the others)",
+    t.status === 201 && terminalBefore === terminalAfter && before.body.current === currentAfter && presetOnBot === "workshop" && wsRan && !wsAsked && otherAsked,
+    `global terminal ${terminalBefore}→${terminalAfter} | global preset ${before.body.current}→${currentAfter} | botPreset=${presetOnBot} | workshop bot ran=${wsRan} asked=${wsAsked} | other bot asked=${otherAsked}`);
+}
+
+// 36. message feedback: one rating per message, and the message says which
+{
+  const target = (await messagesOf(alphaConv)).filter((m) => m.role === "assistant" && m.content).pop();
+  const rate = (rating: string) => api("/api/feedback", { method: "POST", body: JSON.stringify({ messageId: target.id, conversationId: alphaConv, botId: alphaId, rating }) });
+  const up = await rate("up");
+  const down = await rate("down");
+  const afterDown = (await messagesOf(alphaConv)).find((m) => m.id === target.id);
+  const mine = ((await api("/api/feedback/stats")).body as { bot_id: string; thumbs_up: number; thumbs_down: number }[]).find((x) => x.bot_id === alphaId);
+  const clear = await rate("down");
+  const afterClear = (await messagesOf(alphaConv)).find((m) => m.id === target.id);
+  record("message feedback: one rating per message, shown on the message",
+    up.status === 200 && down.status === 200 && afterDown?.feedback === "down" && mine?.thumbs_up === 0 && mine?.thumbs_down === 1 && clear.body.removed === true && afterClear?.feedback === null,
+    `after 👍→👎 message=${afterDown?.feedback} stats 👍${mine?.thumbs_up} 👎${mine?.thumbs_down} | same again → removed=${clear.body.removed} message=${afterClear?.feedback}`);
+}
+
+// 37. running a task records where the work happens (the board's "대화" button opens it)
+{
+  const t = await api("/api/tasks", { method: "POST", body: JSON.stringify({ title: "대화 연결 확인", assigneeBotId: alphaId }) });
+  const run = await api(`/api/tasks/${t.body.id}/run`, { method: "POST" });
+  await waitJobDone(run.body.jobId, 60_000);
+  const row = ((await api("/api/tasks")).body as { id: string; conversation_id: string | null }[]).find((x) => x.id === t.body.id);
+  record("task run links its conversation", run.status === 202 && row?.conversation_id === run.body.conversationId, `status=${run.status} linked=${row?.conversation_id === run.body.conversationId}`);
+  await api(`/api/tasks/${t.body.id}`, { method: "DELETE" });
+}
+
+// 38. deleting a bot removes what only it could use and leaves no orphan rows
+{
+  const b = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "CleanBot", emoji: "🧹" }) });
+  const cid = b.body.id as string;
+  const cConv = b.body.conversationId as string;
+  fs.mkdirSync(path.join(dataDir, "knowledge", cid), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, "knowledge", cid, "notes.md"), "정리 검사용 문서입니다. ".repeat(40), "utf8");
+  const idx = await api("/api/knowledge/index", { method: "POST", body: JSON.stringify({ botId: cid, path: "notes.md" }) });
+  await send(cConv, "안녕");
+  const assistant = (await messagesOf(cConv)).filter((m) => m.role === "assistant" && m.content).pop();
+  await api("/api/feedback", { method: "POST", body: JSON.stringify({ messageId: assistant.id, conversationId: cConv, botId: cid, rating: "up" }) });
+  const del = await api(`/api/bots/${cid}`, { method: "DELETE" });
+  await new Promise((r) => setTimeout(r, 1500));
+  const { DatabaseSync } = await import("node:sqlite");
+  const d = new DatabaseSync(path.join(dataDir, "openbot.db"), { readOnly: true });
+  const count = (sql: string): number => (d.prepare(sql).get(cid) as { n: number }).n;
+  const orphans = (d.prepare("SELECT COUNT(*) AS n FROM messages m WHERE NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = m.conversation_id)").get() as { n: number }).n;
+  const fts = count("SELECT COUNT(*) AS n FROM knowledge_fts WHERE bot_id=?");
+  const fb = count("SELECT COUNT(*) AS n FROM message_feedback WHERE bot_id=?");
+  const bots = count("SELECT COUNT(*) AS n FROM bots WHERE id=?");
+  d.close();
+  record("bot delete cleans up (indexes, feedback, no orphan messages)",
+    Number(idx.body.chunks) >= 1 && del.status === 200 && orphans === 0 && fts === 0 && fb === 0 && bots === 0,
+    `indexed=${idx.body.chunks} delete=${del.status} orphanMessages=${orphans} knowledgeRows=${fts} feedbackRows=${fb} botRows=${bots}`);
+}
+
+// 39. an image must not break a conversation with a model that has no vision
+{
+  const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const form = new FormData();
+  form.append("file", new File([Uint8Array.from(atob(pngB64), (ch) => ch.charCodeAt(0))], "dot.png", { type: "image/png" }));
+  const up = await fetch(`${BASE}/api/media/attachments`, { method: "POST", body: form });
+  const att = (await up.json()) as { path: string; name: string; contentType: string };
+  const withImage = (conv: string) => api(`/api/conversations/${conv}/messages`, {
+    method: "POST", body: JSON.stringify({ content: "이 이미지가 뭐야?", attachments: [{ path: att.path, name: "dot.png", contentType: "image/png" }] }),
+  });
+
+  // first time this model is asked for an image: it is refused, answered again from text only, remembered
+  const p = await api("/api/providers", { method: "POST", body: JSON.stringify({ name: "fixture-novision", kind: "openai-compatible", baseUrl: `http://127.0.0.1:${fixture.port}/v1`, apiKey: "fixture-key", model: "fixture-novision" }) });
+  const b = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "NoVisionBot", emoji: "🙈", providerId: p.body.id }) });
+  const refusedBefore = fixture.calls.imageRefused;
+  const first = await withImage(b.body.conversationId);
+  const d1 = await waitJobDone(first.body.jobId, 60_000);
+  const petsBefore = fixture.calls.pets;
+  // the image is still in the history: without the fix every later request in this conversation
+  // failed with the same 400 (measured with qwen2.5:14b)
+  const next = await api(`/api/conversations/${b.body.conversationId}/messages`, { method: "POST", body: JSON.stringify({ content: "pets 목록 보여줘" }) });
+  const d2 = await waitJobDone(next.body.jobId, 60_000);
+  const replies = (await messagesOf(b.body.conversationId)).filter((m) => m.role === "assistant" && m.content);
+  const laterRequests = fixture.calls.chat.slice(-3).every((c) => !(c.body as { messages: { content: unknown }[] }).messages.some((m) => Array.isArray(m.content) && m.content.some((part) => (part as { type?: string })?.type === "image_url")));
+
+  // already remembered: a second image to the same model is never sent to it
+  const again = await withImage(b.body.conversationId);
+  const d3 = await waitJobDone(again.body.jobId, 60_000);
+  const refusedAfter = fixture.calls.imageRefused;
+
+  record("image to a model without vision does not break the conversation",
+    up.status === 201 && d1 === "done" && d2 === "done" && d3 === "done" && replies.length >= 2 && fixture.calls.pets > petsBefore && laterRequests && refusedAfter === refusedBefore + 1,
+    `imageTurn=${d1} nextTurn=${d2} secondImage=${d3} toolStillWorks=${fixture.calls.pets > petsBefore} refused=${refusedBefore}→${refusedAfter} (once, then never sent) replies=${replies.length}`);
 }
 
 // ---------------------------------------------------------------- teardown + report

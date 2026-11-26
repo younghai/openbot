@@ -9,6 +9,8 @@ export interface Bot {
   status: "active" | "paused";
   pinned?: number;
   hidden?: number;
+  /** 이 봇만의 도구 정책 프리셋. 없음(undefined/null)이면 전체 설정을 따른다 */
+  policy_preset?: string | null;
   created_at: number;
 }
 
@@ -66,6 +68,8 @@ export interface ModelPreset {
 export interface PresetModel {
   name: string;
   capabilities?: string[];
+  /** 대화 모델 선택란이 미리 골라 두어야 할 모델 (서버가 정함) */
+  recommended?: boolean;
 }
 
 export interface CatalogEntry {
@@ -140,6 +144,8 @@ export interface Message {
   tool_result: string | null;
   meta: string | null;
   created_at: number;
+  /** 이 메시지에 눌러 둔 평가 (서버가 함께 보냄) */
+  feedback?: "up" | "down" | null;
 }
 
 export interface AuditRow {
@@ -151,6 +157,8 @@ export interface AuditRow {
   decision: "allow" | "deny" | "error";
   detail: string | null;
   created_at: number;
+  /** 무엇이 이 실행을 시작했는지: person | routine | handoff */
+  initiator?: string;
 }
 
 export interface Memory {
@@ -279,7 +287,7 @@ export interface SearchResultsExtra { memoryFiles?: { path: string; snippet: str
 export interface SearchResults {
   messages: { id: string; conversationId: string; role: string; snippet: string; created_at: number; title: string | null; botId: string | null }[];
   bots: { id: string; name: string; emoji: string; persona: string }[];
-  memories: { id: string; content: string; created_at: number; botName: string | null }[];
+  memories: { id: string; content: string; created_at: number; botName: string | null; botId: string | null }[];
   tasks: { id: string; title: string; status: string; updated_at: number }[];
   memoryFiles?: { path: string; snippet: string }[];
 }
@@ -307,4 +315,15 @@ export type ServerEvent =
   | { type: "approval.decided"; id: string; status: "approved" | "denied" | "expired" }
   | { type: "task.updated"; task: Task | null; deleted?: string }
   | { type: "notification.new"; notification: NotificationRow }
+  | { type: "conversation.renamed"; conversationId: string; title: string }
+  | { type: "routine.completed"; routineId: string; name: string }
+  | { type: "trigger.fired"; key: string; fired: number }
+  | { type: "skill.proposed"; proposal: unknown }
+  | { type: "skill.approved"; id: string; name: string }
+  | { type: "skill.rejected"; id: string }
+  | { type: "browser.watching"; computerId: string; botId: string }
+  | { type: "browser.frame"; computerId: string; botId: string; frame: string }
+  | { type: "browser.act.result"; ok: boolean; error?: string }
+  | { type: "takeover.started"; computerId: string; botId: string; reason: string }
+  | { type: "takeover.ended"; computerId: string; botId: string; timeout?: boolean }
   | { type: "error"; error: string };

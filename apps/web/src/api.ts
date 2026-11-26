@@ -12,15 +12,66 @@ function authHeaders(): Record<string, string> {
 
 export class UnauthorizedError extends Error {}
 
+/** A non-2xx API answer. `message` is already readable (see friendlyMessage). */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/**
+ * Unwrap an error the server sent, so a person can read it where it surfaces.
+ *
+ * Bodies are nested two deep in practice: `{"ok":false,"error":"model provider HTTP 400:
+ * {\"error\":{\"message\":\"... does not support chat\"}}"}`. Showing that raw told the
+ * user nothing (measured: the provider "테스트" button printed the whole JSON). Keep
+ * unwrapping `HTTP n: {json}` and taking error/detail/message until nothing more opens up.
+ */
+export function friendlyMessage(raw: string): string {
+  let text = String(raw ?? "").trim();
+  for (let depth = 0; depth < 4; depth++) {
+    // the status can be wrapped ("model provider HTTP 404: {...}"), so it is not anchored; a
+    // step may also land on a value that is itself a JSON object written as a string
+    const afterStatus = /\bHTTP \d+: ([\s\S]*)$/.exec(text)?.[1].trim();
+    const candidate = afterStatus ?? (text.startsWith("{") ? text : null);
+    if (candidate === null) break;
+    let body: unknown = null;
+    try {
+      body = JSON.parse(candidate);
+    } catch {
+      body = null;
+    }
+    if (!body || typeof body !== "object") {
+      if (afterStatus !== undefined) text = afterStatus;
+      break;
+    }
+    const record = body as Record<string, unknown>;
+    const inner = record.error ?? record.detail ?? record.message;
+    text = typeof inner === "string" ? inner : JSON.stringify(inner);
+  }
+  return text || "요청에 실패했습니다";
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...init,
     headers: { "content-type": "application/json", ...authHeaders(), ...(init?.headers ?? {}) },
   });
   if (res.status === 401) throw new UnauthorizedError("접근 토큰이 필요합니다");
-  if (!res.ok && !(res.status === 503 && path.includes("/test"))) {
+  if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
+    // "test" style endpoints report the outcome in the body ({ ok: false, error }) with a
+    // 4xx/5xx status; hand that to the caller instead of throwing, so it can show the reason
+    if (path.includes("/test")) {
+      try {
+        const body = JSON.parse(text) as T & { ok?: boolean };
+        if (body && typeof body === "object" && "ok" in body) return body;
+      } catch {
+        /* not a structured body — fall through to the error */
+      }
+    }
+    throw new ApiError(friendlyMessage(`HTTP ${res.status}: ${text.slice(0, 400)}`), res.status);
   }
   return (await res.json()) as T;
 }
@@ -66,11 +117,18 @@ export const api = {
   notifications: (unread = false) => req<NotificationRow[]>(`/notifications${unread ? "?unread=1" : ""}`),
   markNotificationsRead: () => req<{ ok: boolean; marked: number }>("/notifications/read-all", { method: "POST" }),
   knowledgeDocs: (botId: string) => req<{ documents: { source: string; chunks: number }[] }>(`/knowledge?botId=${botId}`),
+  knowledgeSearch: (botId: string, q: string) =>
+    req<{ results: { source: string; content: string; chunk_index: number }[] }>(`/knowledge/search?botId=${encodeURIComponent(botId)}&q=${encodeURIComponent(q)}`),
+  deleteKnowledge: (botId: string, source: string) => req<{ ok: boolean }>(`/knowledge/${encodeURIComponent(botId)}/${encodeURIComponent(source)}`, { method: "DELETE" }),
+  browserRelease: (computerId: string, botId: string) =>
+    req<{ ok: boolean }>(`/browser/release`, { method: "POST", body: JSON.stringify({ computerId, botId }) }),
+  browserSecret: (approvalId: string, secret: string) =>
+    req<{ ok: boolean; error?: string }>(`/browser/secret`, { method: "POST", body: JSON.stringify({ approvalId, secret }) }),
   indexKnowledge: (botId: string, path: string) => req<{ chunks: number }>("/knowledge/index", { method: "POST", body: JSON.stringify({ botId, path }) }),
   channelStatus: () => req<Record<string, boolean>>("/channel-status"),
   pullModel: (model: string) => req<{ ok: boolean; model?: string; error?: string }>("/presets/ollama/pull", { method: "POST", body: JSON.stringify({ model }) }),
   sendFeedback: (messageId: string, conversationId: string, botId: string | null, rating: "up" | "down") =>
-    req<{ ok: boolean; rating?: string; removed?: boolean }>("/feedback", { method: "POST", body: JSON.stringify({ messageId, conversationId, botId, rating }) }),
+    req<{ ok: boolean; rating?: "up" | "down" | null; removed?: boolean }>("/feedback", { method: "POST", body: JSON.stringify({ messageId, conversationId, botId, rating }) }),
   feedbackStats: () => req<{ up: number; down: number; satisfaction: number | null }>("/feedback/stats"),
   proposeSkill: (conversationId: string) =>
     req<{ ok: boolean; error?: string; proposal?: { id: string; name: string; description: string; content: string } }>("/skill-proposals", { method: "POST", body: JSON.stringify({ conversationId }) }),
@@ -121,7 +179,7 @@ export const api = {
   removeApprovalAllow: (scope: string, conversationId: string, botId: string, tool: string) =>
     req<{ ok: boolean }>(`/approval-allows?scope=${encodeURIComponent(scope)}&conversationId=${encodeURIComponent(conversationId)}&botId=${encodeURIComponent(botId)}&tool=${encodeURIComponent(tool)}`, { method: "DELETE" }),
   denyTool: (id: string) => req<{ ok: boolean; error?: string }>(`/approvals/${id}/deny`, { method: "POST" }),
-  audit: (limit = 200) => req<AuditRow[]>(`/audit?limit=${limit}`),
+  audit: (limit = 200, unattendedOnly = false) => req<AuditRow[]>(`/audit?limit=${limit}${unattendedOnly ? "&nobody=1" : ""}`),
 
   computerProviders: () => req<Record<string, { available: boolean; detail: string }>>("/computer-providers"),
   createComputer: (body: Record<string, unknown>) => req<{ id: string }>("/computers", { method: "POST", body: JSON.stringify(body) }),

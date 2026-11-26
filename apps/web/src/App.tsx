@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { api, UnauthorizedError } from "./api";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, authToken, friendlyMessage, UnauthorizedError } from "./api";
 import { subscribe } from "./ws";
 import type { Bootstrap, BotTemplate, NotificationRow } from "./types";
 import { ChatView } from "./components/ChatView";
@@ -15,6 +15,7 @@ import { Dashboard } from "./components/Dashboard";
 import { Files } from "./components/Files";
 import { Wizard } from "./components/Wizard";
 import { SearchModal } from "./components/SearchModal";
+import { prefetchOpenUI } from "./components/Markdown";
 
 export type Page =
   | { kind: "chat"; conversationId: string }
@@ -29,6 +30,21 @@ export type Page =
   | { kind: "settings" }
   | { kind: "audit" };
 
+const LAST_CHAT_KEY = "openbotLastChat";
+
+/**
+ * Where the app opens: the conversation the user was last in, else the first bot's. The start page
+ * used to be the channels page for everyone, so a returning user with bots and conversations landed
+ * on "채널이 없습니다" every time (measured). A remembered conversation that no longer exists is
+ * not found here and falls through to the first one.
+ */
+function landingPage(boot: Bootstrap): Page {
+  const remembered = boot.conversations.find((c) => c.id === localStorage.getItem(LAST_CHAT_KEY));
+  const firstDm = boot.conversations.find((c) => c.kind === "dm" && c.bot_id);
+  const target = remembered ?? firstDm;
+  return target ? { kind: "chat", conversationId: target.id } : { kind: "channels" };
+}
+
 export function App(): JSX.Element {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [error, setError] = useState<string>("");
@@ -41,6 +57,8 @@ export function App(): JSX.Element {
   const [adminOpen, setAdminOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [wizardDone, setWizardDone] = useState(() => localStorage.getItem("openbotWizardDone") === "1");
+  const [loginError, setLoginError] = useState("");
+  const [checkingToken, setCheckingToken] = useState(false);
 
   // 페이지가 바뀌면 모바일 내비 드로어를 닫는다 (모든 내비게이션이 setPage를 거침)
   useEffect(() => { setNavOpen(false); }, [page]);
@@ -54,6 +72,16 @@ export function App(): JSX.Element {
     });
     api.approvals("pending").then((r) => setPendingApprovals(r.length)).catch(() => undefined);
   }, []);
+
+  const landed = useRef(false);
+  useEffect(() => {
+    if (!boot || landed.current) return;
+    landed.current = true;
+    setPage(landingPage(boot));
+  }, [boot]);
+  useEffect(() => {
+    if (page.kind === "chat") localStorage.setItem(LAST_CHAT_KEY, page.conversationId);
+  }, [page]);
 
   const loadNotifications = useCallback(() => {
     api.notifications().then(setNotifications).catch(() => undefined);
@@ -69,17 +97,30 @@ export function App(): JSX.Element {
       }
     };
     window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [refresh, loadNotifications]);
+
+  // The live channel opens once the server has accepted this client. Opened earlier it is
+  // refused on the token screen and retried every two seconds for as long as that screen is up.
+  const accepted = boot !== null;
+  useEffect(() => {
+    if (!accepted) return;
     return subscribe((event) => {
-      if (event.type === "hello") {
-        setWsOn(true);
-        refresh();
-      }
+      // hello also arrives on every reconnect: reload, because events were missed meanwhile
+      if (event.type === "hello") { setWsOn(true); refresh(); }
       if (event.type === "chat.message" || event.type === "queue.update") refresh();
       if (event.type === "approval.requested") setPendingApprovals((n) => n + 1);
       if (event.type === "approval.decided") setPendingApprovals((n) => Math.max(0, n - 1));
       if (event.type === "notification.new") loadNotifications();
+      // names, routines and skill proposals change from the server's side; without this the
+      // screen kept the old value until something else happened to reload it
+      if (["conversation.renamed", "routine.completed", "trigger.fired", "skill.proposed", "skill.approved", "skill.rejected"].includes(event.type)) refresh();
     });
-  }, [refresh, loadNotifications]);
+  }, [accepted, refresh, loadNotifications]);
+
+  // every chat needs the markdown/theme chunk; fetching it while idle means the first chat opens
+  // fully formatted instead of re-rendering when the chunk arrives
+  useEffect(() => prefetchOpenUI(), []);
 
   // Spotlight effect: track mouse position for card glow (must be before any conditional return)
   useEffect(() => {
@@ -110,14 +151,31 @@ export function App(): JSX.Element {
         <div className="card" style={{ maxWidth: 380, margin: "0 auto", padding: 24, textAlign: "center" }}>
           <h2 style={{ margin: "0 0 6px" }}>🔐 OpenBot</h2>
           <p className="muted small" style={{ margin: "0 0 14px" }}>이 서버는 접근 토큰으로 보호되어 있습니다</p>
-          <form onSubmit={(e) => {
+          <form onSubmit={async (e) => {
             e.preventDefault();
-            const input = (e.currentTarget.elements.namedItem("token") as HTMLInputElement);
-            localStorage.setItem("openbotToken", input.value.trim());
-            location.reload();
+            const input = e.currentTarget.elements.namedItem("token") as HTMLInputElement;
+            const value = input.value.trim();
+            if (!value || checkingToken) return;
+            setCheckingToken(true);
+            setLoginError("");
+            // check before saving: a wrong token used to reload into the same silent screen
+            try {
+              const res = await fetch("/api/bootstrap", { headers: { authorization: `Bearer ${value}` } });
+              if (!res.ok) {
+                setLoginError(res.status === 401 ? "토큰이 올바르지 않습니다. 다시 확인해 주세요." : `서버가 응답하지 않습니다 (HTTP ${res.status}).`);
+                setCheckingToken(false);
+                return;
+              }
+              localStorage.setItem("openbotToken", value);
+              location.reload();
+            } catch {
+              setLoginError("서버에 연결할 수 없습니다. 서버가 실행 중인지 확인해 주세요.");
+              setCheckingToken(false);
+            }
           }}>
             <input name="token" type="password" placeholder="접근 토큰" autoFocus style={{ width: "100%", marginBottom: 10 }} />
-            <button className="btn primary" type="submit" style={{ width: "100%" }}>들어가기</button>
+            {loginError && <p className="small" role="alert" style={{ color: "#f87171", margin: "0 0 10px" }}>{loginError}</p>}
+            <button className="btn primary" type="submit" disabled={checkingToken} style={{ width: "100%" }}>{checkingToken ? "확인 중…" : "들어가기"}</button>
           </form>
         </div>
       </div>
@@ -138,9 +196,22 @@ export function App(): JSX.Element {
       <div className="aurora" />
       <div className="app">
       {boot.bots.length === 0 && !wizardDone && (
-        <Wizard onDone={(conversationId) => { localStorage.setItem("openbotWizardDone", "1"); setWizardDone(true); refresh(); setPage({ kind: "chat", conversationId }); }} />
+        <Wizard
+          onDone={(conversationId) => { localStorage.setItem("openbotWizardDone", "1"); setWizardDone(true); refresh(); setPage({ kind: "chat", conversationId }); }}
+          onSkip={() => { localStorage.setItem("openbotWizardDone", "1"); setWizardDone(true); setAdminOpen(true); setPage({ kind: "settings" }); }}
+        />
       )}
-      {searchOpen && <SearchModal onClose={() => setSearchOpen(false)} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} />}
+      {searchOpen && (
+        <SearchModal
+          onClose={() => setSearchOpen(false)}
+          onOpenChat={(id) => { setPage({ kind: "chat", conversationId: id }); setSearchOpen(false); }}
+          onOpenBot={(botId) => {
+            const dm = boot.conversations.find((c) => c.kind === "dm" && c.bot_id === botId);
+            if (dm) { setPage({ kind: "chat", conversationId: dm.id }); setSearchOpen(false); }
+          }}
+          onOpenBoard={() => { setPage({ kind: "board" }); setSearchOpen(false); }}
+        />
+      )}
       <button className="nav-toggle" aria-label="메뉴" onClick={() => setNavOpen(true)}>☰</button>
       {navOpen && <div className="nav-backdrop" onClick={() => setNavOpen(false)} />}
       <aside className={`sidebar${navOpen ? " open" : ""}`}>
@@ -174,7 +245,7 @@ export function App(): JSX.Element {
           <button className="side-item search-btn" onClick={() => setSearchOpen(true)}>
             <span className="side-emoji">🔍</span>
             <span className="side-name">검색</span>
-            <span className="muted small">⌘K</span>
+            <span className="muted small">{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</span>
           </button>
         </div>
 
@@ -212,7 +283,7 @@ export function App(): JSX.Element {
             </button>
           ))}
           <button
-            className={`side-item ${page.kind === "channels" && !channelConversations.length ? "active" : ""}`}
+            className={`side-item ${page.kind === "channels" ? "active" : ""}`}
             onClick={() => setPage({ kind: "channels" })}
           >
             <span className="side-emoji">+</span>
@@ -278,11 +349,15 @@ export function App(): JSX.Element {
 
         <div className="side-footer muted small">
           {boot.bots.length} 봇 · {boot.skills.length} 스킬
+          {authToken() && (
+            <button className="btn small" title="저장된 접근 토큰을 지우고 로그인 화면으로" style={{ marginLeft: 8 }} onClick={() => { localStorage.removeItem("openbotToken"); location.reload(); }}>로그아웃</button>
+          )}
         </div>
       </aside>
 
+      <ErrorToast />
       <main className="main">
-        {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} boot={boot} refresh={refresh} />}
+        {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} boot={boot} refresh={refresh} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
         {page.kind === "channels" && <Channels boot={boot} refresh={refresh} onOpen={(id) => setPage({ kind: "chat", conversationId: id })} />}
         {page.kind === "board" && <Board boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} />}
         {page.kind === "dashboard" && <Dashboard />}
@@ -310,6 +385,7 @@ function NewBotInline({ refresh, boot, onOpenChat }: { refresh: () => void; boot
   const [busy, setBusy] = useState(false);
 
   const [templates, setTemplates] = useState<BotTemplate[]>([]);
+  const defaultProvider = boot.providers.find((p) => p.is_default === 1);
   useEffect(() => { if (open) api.botTemplates().then(setTemplates).catch(() => setTemplates([])); }, [open]);
 
   if (!open) {
@@ -342,7 +418,7 @@ function NewBotInline({ refresh, boot, onOpenChat }: { refresh: () => void; boot
       <input placeholder="이모지" value={emoji} onChange={(e) => setEmoji(e.target.value)} className="emoji-input" />
       <textarea placeholder="성격/페르소나" value={persona} onChange={(e) => setPersona(e.target.value)} rows={2} />
       <select value={providerId} onChange={(e) => setProviderId(e.target.value)}>
-        <option value="">모델: 없음 (mock)</option>
+        <option value="">{defaultProvider ? `모델: 기본 (${defaultProvider.name}) ★` : "모델: 없음 (mock)"}</option>{/* no provider means "use the default", which is only mock when none is set */}
         {boot.providers.map((p) => (
           <option key={p.id} value={p.id}>
             모델: {p.name} ({p.model}){p.is_default ? " ★" : ""}
@@ -371,11 +447,12 @@ function NewBotInline({ refresh, boot, onOpenChat }: { refresh: () => void; boot
           onClick={async () => {
             setBusy(true);
             try {
-              await api.createBot({ name, emoji, persona, providerId: providerId || undefined, computerId: computerId || undefined, ttsProvider: tts });
+              const made = await api.createBot({ name, emoji, persona, providerId: providerId || undefined, computerId: computerId || undefined, ttsProvider: tts });
               setName("");
               setPersona("");
               setOpen(false);
               refresh();
+              onOpenChat(made.conversationId); // the next step, same as a template bot
             } finally {
               setBusy(false);
             }
@@ -387,6 +464,41 @@ function NewBotInline({ refresh, boot, onOpenChat }: { refresh: () => void; boot
           취소
         </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Safety net for failed actions. Most buttons here are `onClick={async () => { await api.x() }}`
+ * with no error branch, so when the server refused — an invalid cron, a broken model on
+ * "테스트" — the promise rejection went unhandled and the button looked dead. Every such
+ * rejection now surfaces as a message, without touching each handler. Buttons that handle
+ * their own failure (try/catch) never reach this.
+ */
+function ErrorToast(): JSX.Element | null {
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onRejection = (e: PromiseRejectionEvent): void => {
+      // the token screen already says what is wrong; these repeat on every request there
+      if (e.reason instanceof UnauthorizedError) return;
+      setMessage(friendlyMessage(e.reason instanceof Error ? e.reason.message : String(e.reason ?? "")));
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setMessage(null), 8000);
+    };
+    window.addEventListener("unhandledrejection", onRejection);
+    return () => {
+      window.removeEventListener("unhandledrejection", onRejection);
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  if (!message) return null;
+  return (
+    <div className="toast error" role="alert">
+      <span>⚠️ {message}</span>
+      <button className="icon-btn" aria-label="알림 닫기" onClick={() => setMessage(null)}>×</button>
     </div>
   );
 }

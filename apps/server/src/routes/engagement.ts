@@ -19,11 +19,16 @@ engagementRouter.post("/feedback", async (c) => {
   if (!messageId || !["up", "down"].includes(rating)) {
     return c.json({ error: "messageId and rating (up|down) required" }, 400);
   }
-  // toggle: if same rating exists, remove it
-  const existing = db.prepare("SELECT id FROM message_feedback WHERE message_id=? AND rating=?").get(messageId, rating) as { id: string } | undefined;
-  if (existing) {
+  // A message carries at most one rating: pressing the same one again clears it, the other
+  // one replaces it. (It used to insert a second row, so one message counted as both 👍 and 👎.)
+  const existing = db.prepare("SELECT id, rating FROM message_feedback WHERE message_id=? LIMIT 1").get(messageId) as { id: string; rating: string } | undefined;
+  if (existing?.rating === rating) {
     db.prepare("DELETE FROM message_feedback WHERE id=?").run(existing.id);
-    return c.json({ ok: true, removed: true });
+    return c.json({ ok: true, removed: true, rating: null });
+  }
+  if (existing) {
+    db.prepare("UPDATE message_feedback SET rating=?, created_at=? WHERE id=?").run(rating, now(), existing.id);
+    return c.json({ ok: true, rating });
   }
   db.prepare("INSERT INTO message_feedback (id, message_id, conversation_id, bot_id, rating, created_at) VALUES (?,?,?,?,?,?)").run(
     uid(), messageId, String(body.conversationId ?? ""), body.botId ? String(body.botId) : null, rating, now()

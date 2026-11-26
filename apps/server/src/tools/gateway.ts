@@ -187,7 +187,7 @@ const DECLINED_BY_PERSON_NOTE =
   "사용자가 말로 다시 요청하지 않는 한 이 작업이나 동등한 우회 방법을 시도하지 말고, 거부되어 실행하지 못했다고 그대로 보고하세요.";
 
 async function gateApproval(ctx: ToolContext, name: string, args: Record<string, unknown>): Promise<GateResult> {
-  if (policyFor(name) !== "ask") return { allowed: true, approved: false };
+  if (policyFor(name, ctx.bot.id) !== "ask") return { allowed: true, approved: false };
   // 스코프 허용(이 대화에서/이 봇에서 항상)이 있으면 묻지 않고 통과 — 잠금 프리셋은 무시(가장 엄격한 규칙이 이긴다)
   const scope = scopedAllowActive(ctx.bot.id, ctx.conversationId, name);
   if (scope) {

@@ -47,6 +47,8 @@ export interface RunOpts {
   initiator?: "person" | "routine" | "handoff";
   /** 취소 신호 — true면 다 루프 반복 즉시 중단 (cooperative cancel) */
   isCancelled?: () => boolean;
+  /** 실행 중인 모델 호출을 끊는 신호. 없으면 취소는 반복 사이에만 반영된다. */
+  signal?: AbortSignal;
 }
 
 const MAX_ITERATIONS = 12;
@@ -215,6 +217,7 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
   let toolCount = 0;
 
   let overflowRetried = false;
+  let visionRetried = false;
   for (let i = 0; i < MAX_ITERATIONS; i++) {
     if (opts.isCancelled?.()) throw new Error("__cancelled__: 사용자가 이 작업을 중단했습니다");
     let res;
@@ -224,13 +227,14 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
         tools,
         onDelta: (text) => emit({ type: "delta", botId: bot.id, conversationId: opts.conversationId, text }),
         onThinking: (chars) => emit({ type: "thinking", botId: bot.id, conversationId: opts.conversationId, chars }),
+        signal: opts.signal,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!overflowRetried && opts.conversationId && /context|too long|token limit|maximum.*length|prompt is too long/i.test(msg)) {
         overflowRetried = true;
         await maybeCompact(opts.conversationId, provider, true);
-        history = historyForProvider(opts.conversationId);
+        history = historyForProvider(opts.conversationId, bot.id);
         const summaryRows2 = db.prepare("SELECT content FROM messages WHERE conversation_id=? AND role='system' ORDER BY created_at").all(opts.conversationId) as { content: string }[];
         const rebuilt = [
           await systemPromptFor(bot, computer, opts.personaOverride, focusText, convKind === "channel" ? "channel" : "dm"),
@@ -238,6 +242,16 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
         ].join("\n\n");
         messages.length = 0;
         messages.push({ role: "system", content: rebuilt }, ...history);
+        continue;
+      }
+      if (!visionRetried && opts.conversationId && /multimodal|image_url|vision/i.test(msg)) {
+        // remember, so no later turn sends this model an image again, then answer from text only
+        visionRetried = true;
+        const key = visionKey(providerRow);
+        if (key) noVision.add(key);
+        history = historyForProvider(opts.conversationId, bot.id);
+        messages.length = 0;
+        messages.push({ role: "system", content: system }, ...history);
         continue;
       }
       throw err;
@@ -262,6 +276,18 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
     }
 
     for (const call of res.message.tool_calls) {
+      if (opts.isCancelled?.()) {
+        // Stopped between two tool calls. The turn above already promised every tool call an
+        // answer, and a model API rejects a tool_calls message that is missing one — so the
+        // remaining calls are answered "not run" instead of being left open.
+        const notRun = { error: "사용자가 이 작업을 중단해서 실행하지 않았습니다." };
+        if (opts.conversationId) {
+          insertMessage(opts.conversationId, bot.id, "tool", "", { toolName: call.name, toolArgs: call.args, toolResult: notRun });
+        }
+        emit({ type: "tool_end", botId: bot.id, conversationId: opts.conversationId, tool: call.name, result: notRun });
+        toolCount++;
+        continue;
+      }
       emit({ type: "tool_start", botId: bot.id, conversationId: opts.conversationId, tool: call.name, args: call.args });
       let raw = await executeTool(ctx, call.name, call.args);
 
@@ -422,7 +448,7 @@ export function wireDelegation(): void {
       meta: { source: "delegation", fromBot: ctx.bot.id },
     });
     broadcast({ type: "chat.message", conversationId: conv.id, botId: peer.id, role: "user", content: `[delegated by ${ctx.bot.name}] ${task}` });
-    const history = historyForProvider(conv.id);
+    const history = historyForProvider(conv.id, peer.id);
     const res = await runAgent({
       botId: peer.id,
       conversationId: conv.id,
@@ -445,7 +471,34 @@ export function getOrCreateDmConversation(botId: string): { id: string; kind: st
 }
 
 /** Rebuild provider-visible history from persisted rows. */
-export function historyForProvider(conversationId: string): LlmMessage[] {
+/**
+ * Models that refused an image ("Multimodal data provided, but model does not support multimodal
+ * requests"). A pasted image stays in the conversation history, so without this a single image
+ * made every later request in that conversation fail with the same 400 — measured with
+ * qwen2.5:14b: after one "이 이미지 봐줘", the next unrelated message failed too.
+ */
+const noVision = new Set<string>();
+
+function visionKey(providerRow: ProviderRow | undefined): string | null {
+  return providerRow ? `${providerRow.base_url ?? ""}|${providerRow.model}` : null;
+}
+
+/** False once the model answering this bot has refused an image; its history is then sent as text only. */
+export function imagesAllowedForBot(botId: string | null | undefined): boolean {
+  const bot = botId ? getBot(botId) : undefined;
+  if (!bot) return true;
+  return !noVision.has(visionKey(getProviderForBot(bot)) ?? "");
+}
+
+function userTextWithoutImages(text: string, meta: Record<string, unknown>): string {
+  const images = (Array.isArray(meta.attachments) ? meta.attachments as { contentType?: string }[] : [])
+    .filter((a) => (a.contentType ?? "").startsWith("image/")).length;
+  // the model cannot see them, so it must not pretend it can
+  return images > 0 ? `${text}\n\n[첨부 이미지 ${images}장은 이 모델이 이미지를 지원하지 않아 전달되지 않았습니다. 이미지 내용은 알 수 없다고 답하세요.]` : text;
+}
+
+/** `forBotId` is the bot about to answer (a channel conversation has several). */
+export function historyForProvider(conversationId: string, forBotId?: string | null): LlmMessage[] {
   const rows = db.prepare("SELECT * FROM messages WHERE conversation_id=? ORDER BY created_at").all(conversationId) as unknown as {
     id: string; bot_id: string | null; role: string; content: string; tool_name: string | null;
     tool_args: string | null; tool_result: string | null; meta: string | null;
@@ -454,7 +507,8 @@ export function historyForProvider(conversationId: string): LlmMessage[] {
   for (const row of rows) {
     const meta = row.meta ? (JSON.parse(row.meta) as Record<string, unknown>) : {};
     if (row.role === "user") {
-      const content = userContentWithImages(row.content, meta);
+      const allowImages = forBotId !== undefined ? imagesAllowedForBot(forBotId) : imagesAllowedForBot(historyBotOf(conversationId));
+      const content = allowImages ? userContentWithImages(row.content, meta) : userTextWithoutImages(row.content, meta);
       out.push({ role: "user", content });
     } else if (row.role === "assistant") {
       const toolCalls = meta.tool_calls as { id: string; name: string; args: Record<string, unknown> }[] | undefined;
@@ -475,6 +529,10 @@ export function historyForProvider(conversationId: string): LlmMessage[] {
     // role 'system' rows (compaction summaries) are injected into the system prompt instead
   }
   return out;
+}
+
+function historyBotOf(conversationId: string): string | null {
+  return (db.prepare("SELECT bot_id FROM conversations WHERE id=?").get(conversationId) as { bot_id: string | null } | undefined)?.bot_id ?? null;
 }
 
 const MAX_IMAGES_PER_MESSAGE = 4;

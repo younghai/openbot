@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, friendlyMessage } from "../api";
 import type { Bootstrap, ModelPreset, PresetModel, Prompt, TtsProvider } from "../types";
 
 export function Settings({ boot, refresh }: { boot: Bootstrap; refresh: () => void }): JSX.Element {
@@ -99,6 +99,7 @@ function ProviderSection({ boot, refresh }: { boot: Bootstrap; refresh: () => vo
   const [presetModels, setPresetModels] = useState<PresetModel[]>([]);
   const [modelsNote, setModelsNote] = useState<string | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [testing, setTesting] = useState<string | null>(null);
 
   useEffect(() => {
     api.listPresets().then(setPresets).catch(() => setPresets([]));
@@ -126,7 +127,8 @@ function ProviderSection({ boot, refresh }: { boot: Bootstrap; refresh: () => vo
       const r = await api.listPresetModels(preset.id);
       if (r.ok && r.models && r.models.length > 0) {
         setPresetModels(r.models);
-        setModel(r.models[0].name);
+        // the server marks the one to preselect; models[0] was an embedding model on a machine with bge-m3
+        setModel((r.models.find((m) => m.recommended) ?? r.models[0]).name);
       } else {
         setModelsNote(r.ok ? "설치된 모델이 없습니다. 먼저 모델을 pull/install하세요." : `연결 실패: ${r.error ?? "알 수 없음"}`);
       }
@@ -189,10 +191,15 @@ function ProviderSection({ boot, refresh }: { boot: Bootstrap; refresh: () => vo
           disabled={!name.trim() || !model.trim()}
           onClick={async () => {
             await api.createProvider({ name, kind, baseUrl: kind === "mock" ? undefined : baseUrl, apiKey: apiKey || undefined, model, isDefault });
+            // the form goes back to a clean "직접 입력": it kept the previous default tick, the
+            // preset's base URL and its model, so the next provider silently inherited them
             setName("");
             setApiKey("");
             setPresetId("custom");
             setPresetModels([]);
+            setIsDefault(false);
+            setBaseUrl("https://api.openai.com/v1");
+            setModel("gpt-4o-mini");
             refresh();
           }}
         >
@@ -212,21 +219,37 @@ function ProviderSection({ boot, refresh }: { boot: Bootstrap; refresh: () => vo
           <div className="row">
             <button
               className="btn"
+              disabled={testing !== null}
               onClick={async () => {
-                const r = await api.testProvider(p.id);
-                setTestResults((s) => ({ ...s, [p.id]: r.ok ? `응답: ${r.reply}` : `실패: ${r.error}` }));
+                // a local model answers in seconds: say that the click registered, and show the
+                // reason when it does not (it used to throw on the 502 and show nothing at all)
+                setTesting(p.id);
+                setTestResults((s) => ({ ...s, [p.id]: "테스트 중…" }));
+                try {
+                  const r = await api.testProvider(p.id);
+                  setTestResults((s) => ({ ...s, [p.id]: r.ok ? `응답: ${r.reply}` : `실패: ${friendlyMessage(r.error ?? "")}` }));
+                } catch (e) {
+                  setTestResults((s) => ({ ...s, [p.id]: `실패: ${friendlyMessage(e instanceof Error ? e.message : String(e))}` }));
+                } finally {
+                  setTesting(null);
+                }
               }}
             >
-              테스트
+              {testing === p.id ? "테스트 중…" : "테스트"}
             </button>
             {p.is_default !== 1 && (
               <button className="btn" onClick={async () => { await api.patchProvider(p.id, { isDefault: true }); refresh(); }}>
                 기본으로
               </button>
             )}
-            <button className="btn danger" onClick={async () => { await api.deleteProvider(p.id); refresh(); }}>
-              삭제
-            </button>
+            {p.is_default === 1 && boot.providers.length > 1 ? (
+              // the server refuses this (every bot would lose its model and fall back to mock)
+              <button className="btn danger" disabled title="기본 모델은 먼저 다른 모델을 '기본으로' 지정한 뒤 삭제할 수 있습니다">삭제</button>
+            ) : (
+              <button className="btn danger" onClick={async () => { await api.deleteProvider(p.id); refresh(); }}>
+                삭제
+              </button>
+            )}
           </div>
         </div>
       ))}
@@ -244,12 +267,12 @@ function ModelPullSection({ refresh }: { refresh: () => void }): JSX.Element {
   return (
     <>
       <h2>모델 받기 (Ollama)</h2>
-      <p className="muted">Ollama 모델을 다운로드합니다. 예: qwen3.5:4b, llama3.2:3b, phi3.5</p>
+      <p className="muted">Ollama 모델을 다운로드합니다. 예: qwen2.5:14b, qwen3.5:4b, llama3.2:3b</p>
       <div className="card">
         <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
           <input
             style={{ flex: "1 1 200px" }}
-            placeholder="모델 이름 (예: qwen3.5:14b)"
+            placeholder="모델 이름 (예: qwen2.5:14b)"
             value={modelName}
             onChange={(e) => setModelName(e.target.value)}
             onKeyDown={async (e) => {

@@ -36,14 +36,33 @@ botsRouter.patch("/bots/:id", async (c) => {
     if (body[key] !== undefined) fields[key] = body[key];
   }
   const col = (k: string): string => ({ providerId: "provider_id", computerId: "computer_id", ttsProvider: "tts_provider" } as Record<string, string>)[k] ?? k;
+  if (body.policyPreset !== undefined) {
+    const { normalizeBotPreset } = await import("../approvals.js");
+    try {
+      db.prepare("UPDATE bots SET policy_preset=? WHERE id=?").run(normalizeBotPreset(body.policyPreset), String(bot.id));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  }
   const sets = Object.keys(fields).map((k) => `${col(k)}=?`).join(", ");
   if (sets) db.prepare(`UPDATE bots SET ${sets} WHERE id=?`).run(...(Object.values(fields) as (string | number | null)[]), String(bot.id));
   if (fields.status === "active") void import("../queue.js").then((m) => m.kickQueue());
   return c.json({ ok: true });
 });
 
-botsRouter.delete("/bots/:id", (c) => {
+botsRouter.delete("/bots/:id", async (c) => {
   const id = c.req.param("id");
+  if (!db.prepare("SELECT 1 FROM bots WHERE id=?").get(id)) return c.json({ ok: true });
+  const { requestStop } = await import("../queue.js");
+  const { decideApproval } = await import("../approvals.js");
+  // A bot that is working stops before its rows go. Measured before this: the run went on
+  // after deletion and wrote messages into a conversation that no longer existed.
+  for (const job of db.prepare("SELECT id FROM queue_jobs WHERE bot_id=? AND status='running'").all(id) as { id: string }[]) requestStop(job.id);
+  for (const a of db.prepare("SELECT id FROM approvals WHERE bot_id=? AND status='pending'").all(id) as { id: string }[]) decideApproval(a.id, "denied");
+  // rows written for this bot's (already removed or about to be removed) conversations
+  db.prepare("DELETE FROM messages WHERE bot_id=? AND conversation_id NOT IN (SELECT id FROM conversations)").run(id);
+  db.prepare("DELETE FROM message_feedback WHERE conversation_id IN (SELECT id FROM conversations WHERE bot_id=?)").run(id);
+  db.prepare("UPDATE tasks SET conversation_id=NULL WHERE conversation_id IN (SELECT id FROM conversations WHERE bot_id=?)").run(id);
   db.prepare("DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE bot_id=?)").run(id);
   db.prepare("DELETE FROM conversations WHERE bot_id=?").run(id);
   db.prepare("DELETE FROM memories WHERE bot_id=?").run(id);
@@ -51,7 +70,14 @@ botsRouter.delete("/bots/:id", (c) => {
   db.prepare("DELETE FROM queue_jobs WHERE bot_id=? AND status IN ('pending','running')").run(id);
   db.prepare("DELETE FROM channel_members WHERE bot_id=?").run(id);
   db.prepare("UPDATE tasks SET assignee_bot_id=NULL WHERE assignee_bot_id=?").run(id);
+  // indexes and saved rules only this bot could use
+  db.prepare("DELETE FROM knowledge_fts WHERE bot_id=?").run(id);
+  db.prepare("DELETE FROM knowledge_vec WHERE bot_id=?").run(id);
+  db.prepare("DELETE FROM skill_proposals WHERE bot_id=?").run(id);
+  db.prepare("DELETE FROM approval_allows WHERE bot_id=?").run(id);
   db.prepare("DELETE FROM bots WHERE id=?").run(id);
+  void import("../tools/browser.js").then((m) => m.disposeBotBrowser(id)).catch(() => undefined);
+  void import("../tools/python.js").then((m) => m.closeBotPythonSession(id)).catch(() => undefined);
   return c.json({ ok: true });
 });
 
@@ -69,8 +95,8 @@ botsRouter.post("/bots/:id/duplicate", (c) => {
   if (!src) return c.json({ error: "bot not found" }, 404);
   const id = uid();
   const name = String(src.name) + " (\uc0ac\ubcf8)";
-  db.prepare("INSERT INTO bots (id, name, emoji, persona, tts_provider, status, created_at) VALUES (?,?,?,?,?,'active',?)").run(
-    id, name, String(src.emoji ?? "\ud83e\udd16"), String(src.persona ?? ""), String(src.tts_provider ?? "browser"), now()
+  db.prepare("INSERT INTO bots (id, name, emoji, persona, tts_provider, status, created_at, policy_preset) VALUES (?,?,?,?,?,'active',?,?)").run(
+    id, name, String(src.emoji ?? "\ud83e\udd16"), String(src.persona ?? ""), String(src.tts_provider ?? "browser"), now(), (src.policy_preset as string | null) ?? null
   );
   const conv = getOrCreateDmConversation(id);
   return c.json({ id, name, conversationId: conv.id }, 201);
@@ -100,11 +126,8 @@ botsRouter.post("/bot-templates/:id/create", async (c) => {
       );
     } catch { /* bad cron: skip */ }
   }
-  // apply tool policy preset
-  try {
-    const { applyPolicyPreset } = await import("../approvals.js");
-    applyPolicyPreset(tpl.policyPreset);
-  } catch { /* best-effort */ }
+  // the template's policy belongs to THIS bot — never to the global table (see policyFor)
+  db.prepare("UPDATE bots SET policy_preset=? WHERE id=?").run(tpl.policyPreset, id);
   // send the first message so the bot immediately proves itself
   const { enqueueFromHttp } = await import("../chat.js");
   void enqueueFromHttp(conv.id, tpl.firstMessage);

@@ -1,7 +1,8 @@
 /**
- * Email channel (Cue pattern): bots can send and read email.
- * SMTP for sending, IMAP for reading (polling). Credentials in the vault:
- * SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, IMAP_HOST, IMAP_PORT, IMAP_USER, IMAP_PASS.
+ * Email channel (Cue pattern): bots can send email.
+ * SMTP only. Reading mail is not implemented, so no IMAP_* credential is offered
+ * (Settings used to show four IMAP fields that nothing read). Credentials in the vault:
+ * SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS.
  */
 import net from "node:net";
 import tls from "node:tls";

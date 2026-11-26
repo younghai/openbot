@@ -1,6 +1,12 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Bot, Bootstrap } from "../types";
+import type { Bot, Bootstrap, PolicyPreset } from "../types";
+
+/** A bot's own tool policy. null = follow the instance-wide policy (승인 Inbox). */
+export function policyLabel(presetId: string | null | undefined, presets: PolicyPreset[]): string | null {
+  if (!presetId) return null;
+  return presets.find((p) => p.id === presetId)?.name ?? presetId;
+}
 
 export function EditBotModal({
   boot,
@@ -21,6 +27,10 @@ export function EditBotModal({
   const [tts, setTts] = useState<string>(bot.tts_provider);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [policy, setPolicy] = useState<string>(bot.policy_preset ?? "");
+  const [presets, setPresets] = useState<PolicyPreset[]>([]);
+  useEffect(() => { api.policyPresets().then((r) => setPresets(r.presets)).catch(() => setPresets([])); }, []);
+  const defaultProvider = boot.providers.find((p) => p.is_default === 1);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -35,7 +45,8 @@ export function EditBotModal({
           <textarea rows={4} value={persona} onChange={(e) => setPersona(e.target.value)} />
           <label>모델</label>
           <select value={providerId} onChange={(e) => setProviderId(e.target.value)}>
-            <option value="">없음 (mock)</option>
+            {/* "no provider" means "use the default", which is only mock when none is set */}
+            <option value="">{defaultProvider ? `기본 모델 (${defaultProvider.name}) ★` : "없음 (mock)"}</option>
             {boot.providers.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.model}){p.is_default ? " ★" : ""}
@@ -59,6 +70,13 @@ export function EditBotModal({
             <option value="cartesia">Cartesia</option>
             <option value="fish">Fish Audio</option>
           </select>
+          <label>도구 정책</label>
+          <select value={policy} onChange={(e) => setPolicy(e.target.value)}>
+            <option value="">전체 설정 따름 (승인 Inbox에서 지정)</option>
+            {presets.map((p) => (
+              <option key={p.id} value={p.id}>{p.name} — {p.description.split(".")[0]}</option>
+            ))}
+          </select>
         </div>
         <div className="row" style={{ justifyContent: "space-between", marginTop: 14 }}>
           <div className="row">
@@ -81,7 +99,7 @@ export function EditBotModal({
                   }
                 }}
               >
-                정말 삭제 (대화·메모리·루틴 함께 삭제)
+                정말 삭제 — 대화·메모리·루틴·브라우저 로그인 정보가 지워집니다 (워크스페이스·지식 파일은 남음)
               </button>
             )}
           </div>
@@ -102,6 +120,7 @@ export function EditBotModal({
                     providerId: providerId || null,
                     computerId: computerId || null,
                     ttsProvider: tts,
+                    policyPreset: policy || null,
                   });
                   refresh();
                   onClose();

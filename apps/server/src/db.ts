@@ -213,6 +213,16 @@ CREATE TABLE IF NOT EXISTS approval_allows (
     ["phone.status", "allow"],
     ["payment.send", "ask"],
     ["payment.status", "allow"],
+    // tools added later — a missing row means "ask", which for the two computer.* tools
+    // and ask_person stacked a second approval on top of the card the tool raises itself
+    // (measured on a fresh install: ask_person sat 218s waiting to be allowed to ask)
+    ["python.exec", "ask"],
+    ["computer.request_help", "allow"],
+    ["computer.request_secret", "allow"],
+    ["ask_person", "allow"],
+    ["routine.create", "allow"],
+    ["routine.list", "allow"],
+    ["routine.delete", "ask"],
   ];
   const ins = db.prepare("INSERT OR IGNORE INTO tool_policies (tool, mode) VALUES (?,?)");
   for (const [tool, mode] of seed) ins.run(tool, mode);
@@ -223,6 +233,8 @@ CREATE TABLE IF NOT EXISTS approval_allows (
 try { db.exec("ALTER TABLE conversations ADD COLUMN muted INTEGER NOT NULL DEFAULT 0"); } catch { /* exists */ }
 try { db.exec("ALTER TABLE bots ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"); } catch { /* exists */ }
 try { db.exec("ALTER TABLE bots ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0"); } catch { /* exists */ }
+// per-bot tool policy preset (templates set it). NULL = follow the global policy.
+try { db.exec("ALTER TABLE bots ADD COLUMN policy_preset TEXT"); } catch { /* exists */ }
 db.exec(`CREATE TABLE IF NOT EXISTS message_feedback (
   id TEXT PRIMARY KEY,
   message_id TEXT NOT NULL,
@@ -265,6 +277,7 @@ export const now = (): number => Date.now();
 export interface BotRow {
   id: string; name: string; emoji: string; persona: string; provider_id: string | null;
   computer_id: string | null; tts_provider: string; status: string; created_at: number;
+  policy_preset?: string | null;
 }
 export interface ConversationRow {
   id: string; kind: string; title: string | null; bot_id: string | null; created_at: number;

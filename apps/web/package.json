@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 5188",
-    "build": "tsc -p tsconfig.json --noEmit && vite build --outDir dist",
-    "preview": "vite preview"
+    "build": "tsc -p tsconfig.json --noEmit && vite build --outDir dist && node scripts/check-first-load.mjs",
+    "preview": "vite preview",
+    "gen:genui": "node scripts/gen-genui-spec.mjs"
   },
   "dependencies": {
     "@openuidev/react-lang": "^1.1.0",

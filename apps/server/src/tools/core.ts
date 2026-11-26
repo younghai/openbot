@@ -9,6 +9,7 @@ import { runOnComputer, workspaceFor, ensureWorkspace } from "../computers/index
 import {
   registerTool, safeWorkspacePath, assertPublicHttpUrl, ToolDenial, retryHint, type ToolContext,
 } from "./gateway.js";
+import { webSearch } from "./websearch.js";
 
 const execFileP = promisify(execFile);
 
@@ -79,7 +80,8 @@ registerTool({
   async execute(ctx, args) {
     const root = ensureWorkspace(workspaceFor(ctx.computer, ctx.bot.id));
     const dir = safeWorkspacePath(root, String(args.path ?? "."));
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    // the platform's own ".openbot_*" files are neither listed nor meant to be edited by the model
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.startsWith(".openbot_"));
     return {
       path: path.relative(root, dir) || ".",
       entries: entries.slice(0, 500).map((e) => ({ name: e.name, type: e.isDirectory() ? "dir" : "file" })),
@@ -335,48 +337,11 @@ registerTool({
 
 // ---------------------------------------------------------------- web search (keyless)
 
-function decodeEntities(s: string): string {
-  return s
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_, d: string) => String.fromCharCode(Number(d)))
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-
-/**
- * DuckDuckGo html endpoint. Node's fetch fingerprint gets an anomaly page from
- * DDG (measured), so an empty first pass falls back to the system curl binary.
- */
-async function ddgHtml(query: string): Promise<string> {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const headers = {
-    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-    "accept-language": "ko,en;q=0.8",
-  };
-  try {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
-    if (res.ok) {
-      const text = await res.text();
-      if (text.includes("result__a")) return text;
-    }
-  } catch {
-    // fall through to curl
-  }
-  try {
-    const { stdout } = await execFileP("curl", ["-s", "--max-time", "15", "-A", headers["user-agent"], "-H", `accept-language: ${headers["accept-language"]}`, url], { timeout: 20_000, maxBuffer: 5 * 1024 * 1024 });
-    if (stdout.includes("result__a")) return stdout;
-    return stdout; // let the parser decide; empty results note explains
-  } catch (err) {
-    throw new Error(`search failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
+// The search itself lives in websearch.ts (no DB import, so its fallback is unit-tested).
 
 registerTool({
   name: "search.web",
-  description: "Search the web (DuckDuckGo, no API key). Use for current information, docs, or anything you don't know. Returns top results with title/url/snippet.",
+  description: "Search the web (DuckDuckGo, no API key). Use for current information, docs, or anything you don't know. Returns top results with title/url/snippet and the source that answered.",
   parameters: {
     type: "object",
     properties: {
@@ -387,37 +352,7 @@ registerTool({
   async execute(_ctx, args) {
     const query = String(args.query ?? "").trim();
     if (!query) throw new Error("query must not be empty");
-    const html = await ddgHtml(query);
-    const snippets: string[] = [];
-    const snipRe = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
-    let sm: RegExpExecArray | null;
-    while ((sm = snipRe.exec(html)) && snippets.length < 8) snippets.push(decodeEntities(sm[1]));
-    const linkRe = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
-    const results: { title: string; url: string; snippet: string }[] = [];
-    let m: RegExpExecArray | null;
-    let i = 0;
-    while ((m = linkRe.exec(html)) && results.length < 6) {
-      let url = m[1].replace(/&amp;/g, "&");
-      const uddg = /[?&]uddg=([^&]+)/.exec(url);
-      if (uddg) url = decodeURIComponent(uddg[1]);
-      const title = decodeEntities(m[2]);
-      if (title && url.startsWith("http")) results.push({ title: title.slice(0, 160), url, snippet: (snippets[i] ?? "").slice(0, 240) });
-      i++;
-    }
-    if (results.length === 0) return { query, results: [], note: "검색 결과가 없거나 차단되었을 수 있습니다. browser.fetch로 직접 URL을 열어보세요." };
-    // rank: one result per domain (keep the first), so six results cover six sources
-    const seenDomains = new Set<string>();
-    const deduped = results.filter((r) => {
-      try {
-        const host = new URL(r.url).hostname.replace(/^www\./, "");
-        if (seenDomains.has(host)) return false;
-        seenDomains.add(host);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    return { query, results: deduped };
+    return webSearch(query);
   },
 });
 

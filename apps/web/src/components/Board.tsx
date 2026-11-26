@@ -58,16 +58,18 @@ export function Board({ boot, refresh, onOpenChat }: { boot: Bootstrap; refresh:
   };
 
   const run = async (t: Task): Promise<void> => {
+    // the note is written only once the run was accepted: it used to be set before the call,
+    // so a refused run still read as "실행 지시". A refusal now raises and ErrorToast shows it.
+    const r = await api.runTask(t.id);
     setNote(`'${t.title}' 실행 지시 → ${t.assignee?.name ?? "?"}`);
-    const r = await api.runTask(t.id).catch((e) => null);
-    if (r) onOpenChat(r.conversationId);
+    onOpenChat(r.conversationId);
     load();
   };
 
   return (
     <div className="page">
       <h2>작업 보드</h2>
-      <p className="muted">봇이 담당자입니다. "실행"을 누르면 담당 봇이 작업을 수행하고 <code>task.update</code> 도구로 스스로 상태를 보고합니다.</p>
+      <p className="muted">봇이 담당자입니다. "실행"을 누르면 담당 봇이 작업을 수행하고 진행 상태를 스스로 이 보드에 보고합니다.</p>
 
       <div className="card">
         <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>

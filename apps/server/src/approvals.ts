@@ -51,7 +51,28 @@ setInterval(() => {
   }
 }, 60_000).unref?.();
 
-export function policyFor(tool: string): "allow" | "ask" {
+/**
+ * The preset a bot carries on its own (templates set it, the edit modal can change it).
+ * undefined = the bot follows the global policy.
+ */
+export function botPolicyPreset(botId: string | null | undefined): PolicyPreset | undefined {
+  if (!botId) return undefined;
+  const row = db.prepare("SELECT policy_preset FROM bots WHERE id=?").get(botId) as { policy_preset: string | null } | undefined;
+  return row?.policy_preset ? POLICY_PRESETS.find((p) => p.id === row.policy_preset) : undefined;
+}
+
+/**
+ * The policy one tool call runs under.
+ *
+ * A bot's own preset applies to that bot only, for the tools it lists. Before this the
+ * template route applied its preset to the global table, so creating one "data analyst"
+ * bot switched every other bot in the instance to terminal-without-approval (measured:
+ * a general assistant ran a shell command unasked right after a template bot was added).
+ * The global "locked" preset outranks a bot's own preset: the strictest rule wins.
+ */
+export function policyFor(tool: string, botId?: string | null): "allow" | "ask" {
+  const own = botPolicyPreset(botId)?.changes[tool];
+  if (own && currentPolicyPreset() !== "locked") return own;
   const row = db.prepare("SELECT mode FROM tool_policies WHERE tool=?").get(tool) as { mode: string } | undefined;
   return row?.mode === "allow" ? "allow" : "ask";
 }
@@ -123,12 +144,22 @@ export const POLICY_PRESETS: PolicyPreset[] = [
   },
 ];
 
+/** Applying a preset here makes it the policy of EVERY bot: per-bot presets are cleared. */
 export function applyPolicyPreset(presetId: string): PolicyPreset {
   const preset = POLICY_PRESETS.find((p) => p.id === presetId);
   if (!preset) throw new Error(`unknown policy preset '${presetId}'`);
   const up = db.prepare("INSERT INTO tool_policies (tool, mode) VALUES (?,?) ON CONFLICT(tool) DO UPDATE SET mode=excluded.mode");
   for (const [tool, mode] of Object.entries(preset.changes)) up.run(tool, mode);
+  db.prepare("UPDATE bots SET policy_preset=NULL WHERE policy_preset IS NOT NULL").run();
   return preset;
+}
+
+/** Valid preset id for a bot, or null for "follow the global policy". Throws on anything else. */
+export function normalizeBotPreset(value: unknown): string | null {
+  if (value === null || value === "" || value === undefined) return null;
+  const id = String(value);
+  if (!POLICY_PRESETS.some((p) => p.id === id)) throw new Error(`unknown policy preset '${id}'`);
+  return id;
 }
 
 /** Which preset the current tool_policies rows match (derived, not stored). */
@@ -158,7 +189,7 @@ function getApproval(id: string): ApprovalRow | undefined {
 export type AllowScope = "once" | "conversation" | "always";
 
 export function scopedAllowActive(botId: string, conversationId: string | null, tool: string): string | null {
-  if (currentPolicyPreset() === "locked") return null;
+  if (currentPolicyPreset() === "locked") return null; // locked outranks every saved allowance
   const conv = conversationId ?? "";
   const row = db.prepare(
     "SELECT scope FROM approval_allows WHERE tool=? AND bot_id=? AND (scope='bot' OR (scope='conversation' AND conversation_id=?)) LIMIT 1"

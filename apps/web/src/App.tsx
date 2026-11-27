@@ -103,12 +103,21 @@ export function App(): JSX.Element {
   // The live channel opens once the server has accepted this client. Opened earlier it is
   // refused on the token screen and retried every two seconds for as long as that screen is up.
   const accepted = boot !== null;
+  const bootRef = useRef(boot);
+  useEffect(() => { bootRef.current = boot; }, [boot]);
   useEffect(() => {
     if (!accepted) return;
     return subscribe((event) => {
       // hello also arrives on every reconnect: reload, because events were missed meanwhile
       if (event.type === "hello") { setWsOn(true); refresh(); }
-      if (event.type === "chat.message" || event.type === "queue.update") refresh();
+      // A turn used to refetch the whole instance on every message and queue event — 5–6 bootstrap
+      // round trips per answer (measured) — to learn the one thing that changes meanwhile: whether
+      // this conversation still has a job. The job row travels with its own event.
+      if (event.type === "queue.update") {
+        setBoot((b) => (b ? { ...b, jobs: [event.job, ...b.jobs.filter((j) => j.id !== event.job.id)].slice(0, 20) } : b));
+      }
+      // a message can still bring news: a conversation opened from a channel while nobody watched
+      if (event.type === "chat.message" && !bootRef.current?.conversations.some((c) => c.id === event.conversationId)) refresh();
       if (event.type === "approval.requested") setPendingApprovals((n) => n + 1);
       if (event.type === "approval.decided") setPendingApprovals((n) => Math.max(0, n - 1));
       if (event.type === "notification.new") loadNotifications();

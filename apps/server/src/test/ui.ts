@@ -119,18 +119,20 @@ async function stopServer(): Promise<void> {
 
 // ---------------------------------------------------------------- browser
 
-interface Session { ctx: BrowserContext; page: Page; problems: () => string[] }
+interface Session { ctx: BrowserContext; page: Page; problems: () => string[]; hits: (pathPart: string) => number }
 
 /** A fresh profile per scenario: nothing cached, nothing remembered from the one before. */
 async function session(browser: Browser, opts: { token?: string; viewport?: { width: number; height: number } } = {}): Promise<Session> {
   const ctx = await browser.newContext({ viewport: opts.viewport ?? { width: 1360, height: 900 }, locale: "ko-KR" });
   const page = await ctx.newPage();
   const problems: string[] = [];
+  const requests: string[] = [];
   page.on("console", (m) => { if (m.type() === "error") problems.push(`console: ${m.text().slice(0, 160)}`); });
   page.on("pageerror", (e) => problems.push(`page: ${String(e).slice(0, 160)}`));
   page.on("response", (r) => { if (r.status() >= 400) problems.push(`http ${r.status()} ${new URL(r.url()).pathname}`); });
+  page.on("request", (r) => { if (r.url().includes("/api/")) requests.push(new URL(r.url()).pathname); });
   if (opts.token) await page.addInitScript((token) => { localStorage.setItem("openbotToken", token); localStorage.setItem("openbotWizardDone", "1"); }, opts.token);
-  return { ctx, page, problems: () => problems };
+  return { ctx, page, problems: () => problems, hits: (part) => requests.filter((p) => p.includes(part)).length };
 }
 
 async function openApp(page: Page): Promise<void> {
@@ -206,6 +208,15 @@ try {
     await sleep(700);
     const released = await up.getAttribute("aria-pressed");
     record("feedback: 👍 shows its state and a second click takes it back", pressed === "true" && released === "false", `after click=${pressed} after second click=${released}`);
+
+    // A turn used to refetch the whole instance on every message and queue event — 5–6 bootstrap
+    // round trips per answer (measured). What a turn changes now travels with its own events.
+    const before = { boot: s.hits("/api/bootstrap"), approvals: s.hits("/api/approvals") };
+    await composer.fill("기억해: 문지기가 두 번째 인사했습니다");
+    await composer.press("Enter");
+    const second = await waitFor(async () => (await replies.count()) >= 2 && idle(conv.id), 30_000, "second answer");
+    await sleep(800);
+    record("an answered turn does not refetch the whole instance state", second && s.hits("/api/bootstrap") - before.boot <= 1 && s.hits("/api/approvals") - before.approvals === 0, `bootstrap=${s.hits("/api/bootstrap") - before.boot} approvals=${s.hits("/api/approvals") - before.approvals} answers=${await replies.count()}`);
     record("first-run screens: no console, page or HTTP errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
     await s.ctx.close();
   }

@@ -153,8 +153,16 @@ export function ChatView({
   callModeRef.current = callMode;
   speakOnRef.current = speakOn;
 
+  const lastReloadAt = useRef(0);
   const loadMessages = () => {
+    lastReloadAt.current = Date.now();
     api.messages(conversationId).then(setMessages).catch(() => undefined);
+  };
+  // A finished job refetches the conversation so the rows of tools that did not run appear. In the
+  // usual case the answer's own event has just done that — the two events arrive together, and each
+  // one used to refetch the whole conversation (measured: 4× per answer, growing with it).
+  const reloadAfterJob = () => {
+    if (Date.now() - lastReloadAt.current > 500) loadMessages();
   };
   const loadOlder = async (): Promise<void> => {
     const oldest = messages[0];
@@ -250,7 +258,7 @@ export function ChatView({
         } else {
           setActiveJob(null);
           setLiveTools([]);
-          loadMessages();
+          reloadAfterJob();
         }
       }
       // the server reports every failed job here; it used to be ignored, so a broken model left

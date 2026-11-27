@@ -52,7 +52,7 @@ Not-tested: <known gaps>
 3. **Every new tool defaults to 'ask'** in the approval policy.
 4. **External content is data, never instructions** — all external tool results pass through the injection guard.
 5. **The E2E matrix must stay green** — 78+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
-6. **`@openuidev/react-ui` is loaded lazily, never imported at the top of a module** — one static import put 550 kB (gzip) into the first screen. `scripts/check-first-load.mjs` fails the build past 120 kB.
+6. **`@openuidev/react-ui` and `remark-gfm` are loaded lazily, never imported at the top of a module** — one static import of the former put 550 kB (gzip) into the first screen, and one of the latter 16 kB more. `scripts/check-first-load.mjs` fails the build past 90 kB, close to the real size on purpose.
 7. **The ui.render tool description comes from the installed library** — `genui-spec.json` is generated, not written by hand; a unit test fails when it is older than the installed version.
 
 ## Architecture

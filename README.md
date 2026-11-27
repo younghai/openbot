@@ -1,13 +1,13 @@
 # OpenBot — 셀프호스팅 AI 팀원 플랫폼
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-78%20E2E%20%2B%2049%20unit-brightgreen)](#검증)
+[![tests](https://img.shields.io/badge/tests-78%20E2E%20%2B%2050%20unit-brightgreen)](#검증)
 
 **A self-hosted bot platform — your own Grok Bot alternative.** 텔레그램·디스코드·슬랙·이메일·전화로 연결되는 AI 팀원을 내 머신에서 운영하세요. API 키 없이 시작하고, Ollama로 완전 로컬로 돌리거나, OpenAI/Anthropic 키를 가져와 쓸 수 있습니다.
 
 - **키 없이 즉시 실행** — 내장 mock 프로바이더로 도구 흐름 시연, Ollama(`qwen2.5`)면 실제 LLM
 - **45개 도구, 전부 단일 게이트웨이 통과** — 기본 정책에서는 읽기만 자동 허용되고 부작용(터미널·파일 쓰기·브라우저 조작·외부 발송·결제)은 사람 승인. 감사 로그에는 누가 시작했는지(사용자 요청·루틴·봇 위임)까지 남습니다
-- **제대로 된 대화 화면** — 봇 답변을 마크다운(굵게·목록·코드 블록·표)으로 렌더, 응답 중지 버튼, 실패한 요청은 이유를 대화 안에 표시. 다시 열면 마지막으로 보던 대화부터 시작
+- **제대로 된 대화 화면** — 봇 답변을 마크다운(굵게·목록·코드 블록·표·취소선·할 일 목록·각주)으로 렌더, 응답 중지 버튼, 실패한 요청은 이유를 대화 안에 표시. 다시 열면 마지막으로 보던 대화부터 시작
 - **6개 채널 상시 대기** — Telegram(인라인 승인 버튼) · Discord(인터랙션 버튼) · Slack(Block Actions) · Email(SMTP) · 전화·SMS(Twilio) · 결제(Stripe)
 - **보안 5겹** — 명령 가드 → macOS Seatbelt 샌드박스 → 프롬프트 인젝션 가드 → SSRF 가드 → 체크포인트(실행 전 워크스페이스 스냅샷)
 - **학술 리서치 파이프라인** — arXiv·PubMed 키 없는 검색 → 가설→실험→결론 5단계 → Markdown 보고서 + FTS5 지식 색인
@@ -116,9 +116,9 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 ## 검증
 
 - **E2E 매트릭스 78항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함
-- **유닛테스트 49건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정
+- **유닛테스트 50건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정, 웹 의존성 단일 부본
 - 실모델 E2E(qwen3.5:4b): 스트리밍 + 도구 호출 + 승인 + 텔레그램 게이트웨이
-- **첫 화면 JS 78kB(gzip)** — 차트·마크다운 라이브러리(약 680kB gzip)는 앱이 뜬 뒤 대기 시간에 내려받습니다. 빌드가 첫 로딩 상한(120kB)을 검사해서 넘으면 실패합니다
+- **첫 화면 JS 78kB(gzip)** — 차트·마크다운 라이브러리(약 680kB gzip)는 앱이 뜬 뒤 대기 시간에 내려받습니다. 빌드가 첫 로딩 상한(90kB)을 검사해서 넘으면 실패합니다
 - 감사 원칙: **모든 행동은 실행 전에 결정되고 실행 후에 기록된다**
 
 ### 정직한 한계 (키/환경 없이 검증 못 한 것)
@@ -135,7 +135,6 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 - **채널 설정** — 채널 삭제·이름 변경 화면 없음. 응답 방식 지정(리드 봇만 답하기 등)은 서버에 준비만 되어 있고 설정할 방법이 없음
 - **이메일은 발송만** — 수신(읽기)은 미구현
 - **대화 삭제 화면 없음** — 봇을 삭제하면 그 봇의 대화가 함께 지워집니다
-- **마크다운 일부 서식** — 취소선(`~~`)과 할 일 목록(`- [ ]`)은 기호 그대로 보입니다. `remark-gfm`을 직접 의존성으로 선언하면 해결됩니다(라이브러리가 이미 같은 버전을 번들에 담고 있어 새 코드는 추가되지 않음)
 
 ## 기여
 

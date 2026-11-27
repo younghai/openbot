@@ -28,6 +28,20 @@ export class ApiError extends Error {
  * user nothing (measured: the provider "테스트" button printed the whole JSON). Keep
  * unwrapping `HTTP n: {json}` and taking error/detail/message until nothing more opens up.
  */
+/**
+ * What a request that never got an answer is called underneath. "fetch failed" — measured in the
+ * UI gate: a bot pointed at an address nothing listens on showed exactly that — tells a user
+ * nothing about what to fix. The first line that matches replaces the message.
+ */
+const UNANSWERED: [RegExp, string][] = [
+  [/ECONNREFUSED/i, "모델 서버에 연결하지 못했습니다 — 그 주소에서 실행 중인지 확인하세요"],
+  [/ENOTFOUND|getaddrinfo/i, "모델 서버 주소를 찾을 수 없습니다 — 주소를 확인하세요"],
+  [/\bECONNRESET\b/i, "서버와의 연결이 중간에 끊겼습니다 — 잠시 후 다시 시도하세요"],
+  [/\bCERT_|certificate|self[- ]signed/i, "서버 인증서를 신뢰할 수 없습니다"],
+  [/\btimed out\b|\bETIMEDOUT\b|TimeoutError/i, "시간 내에 응답하지 못했습니다 — 서버가 느리거나 응답이 없습니다"],
+  [/^fetch failed\b/i, "모델 서버에 연결하지 못했습니다 — 주소와 포트를 확인하세요"],
+];
+
 export function friendlyMessage(raw: string): string {
   let text = String(raw ?? "").trim();
   for (let depth = 0; depth < 4; depth++) {
@@ -50,7 +64,9 @@ export function friendlyMessage(raw: string): string {
     const inner = record.error ?? record.detail ?? record.message;
     text = typeof inner === "string" ? inner : JSON.stringify(inner);
   }
-  return text || "요청에 실패했습니다";
+  // a message already written for people is left alone ("approval timed out (10분 무응답)")
+  if (/[가-힣]/.test(text)) return text;
+  return UNANSWERED.find(([pattern]) => pattern.test(text))?.[1] ?? (text || "요청에 실패했습니다");
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {

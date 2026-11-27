@@ -165,7 +165,11 @@ async function runJobInner(jobId: string): Promise<void> {
     void import("./agent/loop.js").then((m) => m.maybeNameConversation(job.conversation_id));
   } catch (err) {
     const cancelled = stopSignals.has(jobId);
-    const msg = cancelled ? "사용자가 중단했습니다" : err instanceof Error ? err.message : String(err);
+    // A failed request arrives as "fetch failed" with the reason on `cause` (connect ECONNREFUSED
+    // 127.0.0.1:9, getaddrinfo ENOTFOUND …). Kept, it is what tells the user what to fix.
+    const reason = err instanceof Error && err.cause instanceof Error ? err.cause.message : "";
+    const message = err instanceof Error ? err.message : String(err);
+    const msg = cancelled ? "사용자가 중단했습니다" : reason && !message.includes(reason) ? `${message} (${reason})` : message;
     db.prepare("UPDATE queue_jobs SET status=?, result=?, finished_at=? WHERE id=? AND status='running'").run(cancelled ? "cancelled" : "error", msg, now(), jobId);
     if (!cancelled && job.source === "routine" && job.routine_id) {
       db.prepare("UPDATE routines SET failure_count=failure_count+1 WHERE id=?").run(job.routine_id);

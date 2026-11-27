@@ -1,0 +1,423 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { startFixtures } from "./fixtures.js";
+
+/**
+ * Browser gate for the web client: `pnpm --filter @openbot/server test:ui`.
+ *
+ * Builds nothing itself — the npm script builds the workspace first — then starts the compiled
+ * server on a throwaway data dir, drives the real pages in Chromium and exits non-zero when a
+ * check fails. It exists because the HTTP matrix cannot see what the user sees: markdown printed
+ * as plain text, a button that never appeared, a page everyone landed on by mistake and a first
+ * screen carrying 620 kB were all found by hand, in a browser, after the matrix was green.
+ *
+ * Everything runs offline: the model is the fixture's mock, and the message it is sent triggers a
+ * local tool only.
+ */
+
+const PORT = 8800 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, "..", "..", "dist", "index.js");
+
+interface Result { name: string; pass: boolean; detail: string }
+const results: Result[] = [];
+function record(name: string, pass: boolean, detail: string): void {
+  results.push({ name, pass, detail });
+  console.log(`${pass ? "PASS" : "FAIL"}  ${name}  —  ${detail.slice(0, 240)}`);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A port nothing listens on: bound for a moment, then released. */
+async function freePort(): Promise<number> {
+  const probe = net.createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address() as net.AddressInfo;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
+async function api(p: string, init: RequestInit = {}): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${BASE}${p}`, { ...init, headers: { "content-type": "application/json", ...(init.headers ?? {}) } });
+  const text = await res.text();
+  let body: any = text;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    /* keep raw */
+  }
+  return { status: res.status, body };
+}
+
+async function waitFor(pred: () => Promise<boolean> | boolean, ms: number, label: string): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await pred()) return true;
+    await sleep(250);
+  }
+  console.error(`  (timed out: ${label})`);
+  return false;
+}
+
+/** No pending or running job for the conversation. */
+const idle = (convId: string) => api("/api/queue").then((r) => !(r.body as { conversation_id: string; status: string }[]).some((j) => j.conversation_id === convId && ["pending", "running"].includes(j.status)));
+
+// ---------------------------------------------------------------- server
+
+let server: ChildProcess | null = null;
+let dataDir = "";
+let fixture: Awaited<ReturnType<typeof startFixtures>> | null = null;
+
+async function startServer(extraEnv: Record<string, string> = {}): Promise<void> {
+  if (!fs.existsSync(dist)) {
+    console.error("apps/server/dist/index.js is missing — run `pnpm build` first");
+    process.exit(2);
+  }
+  server = spawn(process.execPath, [dist], {
+    cwd: here,
+    env: {
+      ...process.env,
+      OPENBOT_PORT: String(PORT), OPENBOT_HOST: "127.0.0.1", OPENBOT_DATA_DIR: dataDir,
+      OPENBOT_SSRF_ALLOW_HOSTS: `127.0.0.1:${fixture!.port}/profile-test`,
+      ...extraEnv,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  server.stderr?.on("data", (d: Buffer) => process.env.UI_VERBOSE && console.error(String(d)));
+  const up = await waitFor(async () => {
+    try {
+      return (await fetch(`${BASE}/api/health`)).ok;
+    } catch {
+      return false;
+    }
+  }, 20_000, "server boot");
+  if (!up) {
+    console.error("server failed to boot within 20s");
+    process.exit(2);
+  }
+}
+
+async function stopServer(): Promise<void> {
+  if (!server) return;
+  try {
+    process.kill(-server.pid!, "SIGKILL");
+  } catch {
+    server.kill("SIGKILL");
+  }
+  server = null;
+  await sleep(300);
+}
+
+// ---------------------------------------------------------------- browser
+
+interface Session { ctx: BrowserContext; page: Page; problems: () => string[] }
+
+/** A fresh profile per scenario: nothing cached, nothing remembered from the one before. */
+async function session(browser: Browser, opts: { token?: string; viewport?: { width: number; height: number } } = {}): Promise<Session> {
+  const ctx = await browser.newContext({ viewport: opts.viewport ?? { width: 1360, height: 900 }, locale: "ko-KR" });
+  const page = await ctx.newPage();
+  const problems: string[] = [];
+  page.on("console", (m) => { if (m.type() === "error") problems.push(`console: ${m.text().slice(0, 160)}`); });
+  page.on("pageerror", (e) => problems.push(`page: ${String(e).slice(0, 160)}`));
+  page.on("response", (r) => { if (r.status() >= 400) problems.push(`http ${r.status()} ${new URL(r.url()).pathname}`); });
+  if (opts.token) await page.addInitScript((token) => { localStorage.setItem("openbotToken", token); localStorage.setItem("openbotWizardDone", "1"); }, opts.token);
+  return { ctx, page, problems: () => problems };
+}
+
+async function openApp(page: Page): Promise<void> {
+  await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 20_000 });
+  await page.locator(".wizard, .sidebar, input[name=token]").first().waitFor({ timeout: 20_000 });
+  await sleep(400);
+}
+
+const sideLabels = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".side-item")].map((e) => e.innerText.replace(/\s+/g, " ").trim()));
+/** Opens a sidebar entry by its visible text, opening the settings group first when needed. */
+async function openSide(page: Page, label: string): Promise<boolean> {
+  const has = async () => (await sideLabels(page)).includes(label);
+  if (!(await has()) && (await page.locator(".side-group-toggle").count())) {
+    await page.locator(".side-group-toggle").first().click();
+    await sleep(300);
+  }
+  const clicked = await page.evaluate((l) => {
+    const el = [...document.querySelectorAll<HTMLElement>(".side-item")].find((e) => e.innerText.replace(/\s+/g, " ").trim() === l);
+    if (!el) return false;
+    el.click();
+    return true;
+  }, label);
+  if (clicked) await sleep(700);
+  return clicked;
+}
+
+const title = (page: Page) => page.locator(".chat-title").innerText().then((t) => t.replace(/\s+/g, " ")).catch(() => "");
+
+try {
+  fixture = await startFixtures();
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-ui-"));
+  await startServer();
+  const browser = await chromium.launch();
+
+  // ------------------------------------------------------------ first run, with nothing on the instance
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    const bots = ((await api("/api/bootstrap")).body as { bots: unknown[] }).bots.length;
+    const wizard = await page.locator(".wizard").count();
+    record("first run with no bot: the wizard opens over an empty instance", bots === 0 && wizard === 1, `bots=${bots} wizard=${wizard}`);
+
+    await page.locator(".wizard button", { hasText: "건너뛰고 먼저 설정 보기" }).click();
+    await sleep(800);
+    const h2 = ((await page.locator("main h2").first().innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+    record("the wizard can be skipped straight to the model settings", (await page.locator(".wizard").count()) === 0 && /모델 자격증명/.test(h2), `wizard gone=${(await page.locator(".wizard").count()) === 0} h2="${h2}"`);
+
+    await page.locator(".side-item.new-bot").click();
+    await page.locator(".sidebar input[placeholder='이름']").fill("문지기");
+    await page.locator(".sidebar button.btn.primary", { hasText: "만들기" }).click();
+    await page.locator(".chat-page").waitFor({ timeout: 15_000 });
+    const chatTitle = await title(page);
+    const listed = (await sideLabels(page)).some((l) => l.includes("문지기"));
+    record("\"+ 새 봇\" creates a bot in the sidebar form and opens its conversation", /문지기/.test(chatTitle) && listed, `title="${chatTitle}" listed=${listed}`);
+
+    // a local tool only: the mock model saves a memory for "기억해"
+    const conv = ((await api("/api/bootstrap")).body as { conversations: { id: string; kind: string; bot_id: string; title: string | null }[] }).conversations.find((c) => c.kind === "dm")!;
+    const replies = page.locator(".msg.assistant .bubble.md");
+    const composer = page.locator("textarea[placeholder^='메시지 입력']").first();
+    await composer.fill("기억해: 문지기가 처음 인사했습니다");
+    await composer.press("Enter");
+    const answered = await waitFor(async () => (await replies.count()) >= 1 && idle(conv.id), 30_000, "first answer");
+    await sleep(600);
+    const toolName = await page.locator(".tool-card .tool-head").first().innerText().catch(() => "");
+    record("a message is answered and its tool call is drawn as a card", answered && /memory\.save/.test(toolName) && (await page.locator(".msg.failure").count()) === 0, `answered=${answered} tool="${toolName.replace(/\s+/g, " ").trim()}"`);
+
+    const up = page.locator(".feedback-row button[title='좋아요']").last();
+    await up.click();
+    await sleep(700);
+    const pressed = await up.getAttribute("aria-pressed");
+    await up.click();
+    await sleep(700);
+    const released = await up.getAttribute("aria-pressed");
+    record("feedback: 👍 shows its state and a second click takes it back", pressed === "true" && released === "false", `after click=${pressed} after second click=${released}`);
+    record("first-run screens: no console, page or HTTP errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ markdown, GFM and Generative UI cards
+  {
+    const boot = (await api("/api/bootstrap")).body as { bots: { id: string; name: string }[]; conversations: { id: string; kind: string; bot_id: string }[] };
+    const bot = boot.bots[0];
+    const conv = boot.conversations.find((c) => c.kind === "dm" && c.bot_id === bot.id)!;
+    const spec = JSON.parse(fs.readFileSync(path.join(here, "..", "tools", "genui-spec.json"), "utf8")) as { examples: string[] };
+    const base = ["**굵은 글씨**와 *기울임*, `인라인 코드`.", "", "- 항목 하나", "", "| 언어 | 사용자 |", "|---|---|", "| Python | 15.7 |", "", "```python", "print(\"안녕\")", "```", "", "[예시 링크](https://example.com)"].join("\n");
+    const gfm = ["~~취소선~~이랑 ~물결~은 다릅니다.", "", "- [ ] 할 일", "- [x] 끝난 일", "", "www.example.com 자동 링크[^1]", "", "[나쁜 링크](javascript:alert(1))", "", "[^1]: 각주 내용."].join("\n");
+    const db = new DatabaseSync(path.join(dataDir, "openbot.db"));
+    const insert = db.prepare("INSERT INTO messages (id, conversation_id, bot_id, role, content, tool_name, tool_result, created_at) VALUES (?,?,?,?,?,?,?,?)");
+    insert.run("ui-md-base", conv.id, bot.id, "assistant", base, null, null, Date.now() + 1000);
+    insert.run("ui-md-gfm", conv.id, bot.id, "assistant", gfm, null, null, Date.now() + 2000);
+    spec.examples.forEach((code, i) => insert.run(`ui-genui-${i}`, conv.id, bot.id, "tool", "", "ui.render", JSON.stringify({ rendered: true, lang: "openui", code }), Date.now() + 3000 + i));
+    db.close();
+
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    await page.locator(".side-item", { hasText: bot.name }).last().click();
+    const baseBubble = page.locator(".msg.assistant .bubble.md", { hasText: "굵은 글씨" }).first();
+    await baseBubble.locator(".msg-md strong").waitFor({ timeout: 30_000 });
+    await sleep(2500);
+    const b = await baseBubble.evaluate((el) => {
+      const root = el as HTMLElement;
+      const pre = el.querySelector("pre");
+      return {
+        strong: el.querySelectorAll(".msg-md strong").length, em: el.querySelectorAll(".msg-md em").length, li: el.querySelectorAll(".msg-md ul li").length,
+        rows: el.querySelectorAll(".msg-md table tr").length, pre: el.querySelectorAll(".msg-md pre").length, lang: el.querySelector(".msg-md pre code")?.className ?? "",
+        link: (el.querySelector(".msg-md a[href='https://example.com']") as HTMLAnchorElement | null)?.target ?? "", inline: [...el.querySelectorAll(".msg-md code")].filter((c) => !c.closest("pre")).length,
+        literal: (root.innerText.match(/\*\*|```/g) ?? []).length, preBg: pre ? getComputedStyle(pre).backgroundColor : "",
+      };
+    });
+    record("markdown renders as formatting: bold, italic, list, table, code block, inline code, link", b.strong === 1 && b.em === 1 && b.li === 1 && b.rows === 2 && b.pre === 1 && /python/.test(b.lang) && b.link === "_blank" && b.inline === 1 && b.literal === 0, JSON.stringify(b));
+    const gfmBubble = page.locator(".msg.assistant .bubble.md", { hasText: "취소선" }).first();
+    const g = await gfmBubble.evaluate((el) => {
+      const root = el as HTMLElement;
+      const item = el.querySelector("li.task-list-item");
+      const input = item?.querySelector("input") ?? null;
+      const box = input?.getBoundingClientRect();
+      const range = document.createRange();
+      if (item) range.selectNodeContents(item);
+      const text = [...range.getClientRects()].at(-1);
+      return {
+        del: el.querySelectorAll("del").length, tilde: root.innerText.includes("~물결~"), boxes: el.querySelectorAll("input[type=checkbox]").length,
+        sameLine: Boolean(box && text) && Math.abs(box!.top - text!.top) < 8, boxWidth: Math.round(box?.width ?? 0), boxPadding: input ? getComputedStyle(input).padding : "",
+        auto: el.querySelector(".msg-md a[href='http://www.example.com']") !== null,
+        badHref: [...el.querySelectorAll("a")].filter((a) => /^javascript:/i.test(a.getAttribute("href") ?? "")).length,
+        footnote: root.innerText.includes("각주 내용"), heading: (el.querySelector("section[data-footnotes] h2") as HTMLElement | null)?.innerText ?? "",
+      };
+    });
+    record("GFM renders: strikethrough (one tilde untouched), task list with its own-size checkbox beside the text, autolink, footnote in Korean", g.del === 1 && g.tilde && g.boxes === 2 && g.sameLine && g.boxWidth <= 16 && g.boxPadding === "0px" && g.auto && g.footnote && g.heading === "각주", JSON.stringify(g));
+    record("a javascript: link in an answer never becomes a link", g.badHref === 0, `javascript: anchors=${g.badHref}`);
+    await page.locator(".genui-wrapper").first().waitFor({ timeout: 30_000 });
+    await sleep(4000);
+    const cards = await page.evaluate(() => [...document.querySelectorAll(".genui-wrapper")].map((w) => ({ w: Math.round(w.getBoundingClientRect().width), h: Math.round(w.getBoundingClientRect().height), rows: w.querySelectorAll("table tr").length, svg: w.querySelectorAll("svg").length })));
+    record("Generative UI cards render from the generated examples: table, bar chart, line chart + callout", cards.length === 3 && cards[0].rows >= 6 && cards[1].svg >= 1 && cards[2].svg >= 1 && cards.every((c) => c.w >= 700 && c.h > 200), JSON.stringify(cards));
+    record("markdown and cards: no console or page errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ every sidebar page opens
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    await page.locator(".side-group-toggle").first().click();
+    await sleep(400);
+    const labels = (await sideLabels(page)).filter((l) => l && !l.includes("⌘K") && !l.includes("새 봇"));
+    const rows: string[] = [];
+    let allOk = true;
+    for (const label of labels) {
+      const before = s.problems().length;
+      const opened = await openSide(page, label);
+      const info = await page.evaluate(() => { const m = document.querySelector("main"); return { h2: (m?.querySelector("h2")?.innerText ?? "").replace(/\s+/g, " ").slice(0, 20), len: (m?.innerText ?? "").trim().length, chat: Boolean(m?.querySelector(".chat-page")) }; });
+      const ok = Boolean(opened && (info.h2 || info.chat) && (info.len > 0 || info.chat) && s.problems().length === before);
+      allOk = allOk && ok;
+      rows.push(`${ok ? "" : "✗ "}${label}→${info.chat ? "chat" : info.h2}`);
+    }
+    record(`every sidebar entry opens a page with content and no errors (${labels.length})`, labels.length >= 10 && allOk, rows.join(", "));
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ the app opens where the user left off
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    const landed = (await page.locator(".chat-page").count()) === 1 && /문지기/.test(await title(page));
+    await openSide(page, "📊 대시보드");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".chat-page, main h2").first().waitFor({ timeout: 15_000 });
+    await sleep(600);
+    const back = (await page.locator(".chat-page").count()) === 1 && /문지기/.test(await title(page));
+    record("the app opens in the last conversation, not on an empty page — and returns to it after a reload elsewhere", landed && back, `first open=${landed} after reload on the dashboard=${back}`);
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ task board: "실행" and "대화"
+  {
+    const boot = (await api("/api/bootstrap")).body as { bots: { id: string; name: string }[] };
+    const bot = boot.bots[0];
+    const task = await api("/api/tasks", { method: "POST", body: JSON.stringify({ title: "UI 게이트 작업", detail: "보드 버튼 검사", assigneeBotId: bot.id }) });
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    await openSide(page, "📋 작업 보드");
+    await page.locator(".task-card button", { hasText: "실행" }).first().click();
+    const ran = await waitFor(async () => (await page.locator(".chat-page").count()) === 1, 10_000, "실행 opens the chat");
+    const linked = async () => ((await api("/api/tasks")).body as { id: string; conversation_id: string | null }[]).find((t) => t.id === task.body.id)?.conversation_id ?? "";
+    await waitFor(async () => Boolean(await linked()), 10_000, "task linked to its conversation");
+    await waitFor(async () => idle(await linked()), 30_000, "task run");
+    await openSide(page, "📋 작업 보드");
+    const hasChatButton = await waitFor(async () => (await page.locator(".task-card button", { hasText: "대화" }).count()) === 1, 10_000, "대화 button");
+    await page.locator(".task-card button", { hasText: "대화" }).first().click();
+    await sleep(800);
+    const opened = (await page.locator(".chat-page").count()) === 1 && /문지기/.test(await title(page));
+    record("task board: \"실행\" starts the task in a conversation and \"대화\" opens that conversation", task.status === 201 && ran && hasChatButton && opened, `created=${task.status} 실행→chat=${ran} 대화 button=${hasChatButton} opens it=${opened}`);
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ a failed job says why
+  {
+    // a port nothing listens on, as when the model server is not running
+    const dead = await freePort();
+    const provider = await api("/api/providers", { method: "POST", body: JSON.stringify({ name: "ui-unreachable", kind: "openai-compatible", baseUrl: `http://127.0.0.1:${dead}/v1`, apiKey: "x", model: "none" }) });
+    const bot = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "고장봇", emoji: "💥", providerId: provider.body.id }) });
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    await page.locator(".side-item", { hasText: "고장봇" }).last().click();
+    await page.locator("textarea[placeholder^='메시지 입력']").first().fill("안녕");
+    await page.locator("textarea[placeholder^='메시지 입력']").first().press("Enter");
+    const failure = page.locator(".msg.failure");
+    const shown = await waitFor(async () => (await failure.count()) === 1, 45_000, "failure block");
+    const text = shown ? ((await failure.locator(".small").first().innerText().catch(() => "")) ?? "").trim() : "";
+    const toSettings = (await failure.locator("button", { hasText: "모델 설정으로" }).count()) === 1;
+    // the reason has to tell a person something: the first version of this check passed on "fetch failed"
+    record("a job that fails shows a reason a person can act on, with a way to the model settings", shown && /연결하지 못했습니다/.test(text) && toSettings, `shown=${shown} reason="${text.slice(0, 80)}" link to settings=${toSettings}`);
+    await s.ctx.close();
+    await api(`/api/bots/${bot.body.id}`, { method: "DELETE" });
+    await api(`/api/providers/${provider.body.id}`, { method: "DELETE" });
+  }
+
+  // ------------------------------------------------------------ access token
+  const TOKEN = "ui-gate-token";
+  await stopServer();
+  await startServer({ OPENBOT_AUTH_TOKEN: TOKEN });
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    const form = await page.locator("input[name=token]").count();
+    await page.locator("input[name=token]").fill("wrong-token");
+    await page.locator("button", { hasText: "들어가기" }).click();
+    const refused = await waitFor(async () => (await page.locator("p[role=alert]").count()) === 1, 10_000, "wrong token refused");
+    const stillOutside = (await page.locator(".sidebar").count()) === 0;
+    await page.locator("input[name=token]").fill(TOKEN);
+    await page.locator("button", { hasText: "들어가기" }).click();
+    const inside = await waitFor(async () => (await page.locator(".sidebar").count()) === 1, 10_000, "right token accepted");
+    // what the refused attempts left behind — the 401s and the console lines the browser prints for them — stays before this mark
+    const mark = s.problems().length;
+    await openSide(page, "📁 파일 · 지식");
+    await openSide(page, "📜 감사 로그");
+    await sleep(800);
+    const refusedRequests = s.problems().slice(0, mark).filter((p) => /401/.test(p)).length;
+    const after = s.problems().slice(mark);
+    record("access token: a wrong token is refused with a message, the right one opens the app, pages then load without 401s", form === 1 && refused && stillOutside && inside && refusedRequests >= 1 && after.length === 0, `login form=${form} wrong refused=${refused} still outside=${stillOutside} accepted=${inside} refused requests=${refusedRequests} problems after login=${JSON.stringify(after.slice(0, 3))}`);
+    await page.locator("button[title^='저장된 접근 토큰을 지우고']").click();
+    await sleep(800);
+    record("logout returns to the login screen and the token is not sent again", (await page.locator("input[name=token]").count()) === 1 && (await page.locator(".sidebar").count()) === 0, `login form=${await page.locator("input[name=token]").count()} sidebar=${await page.locator(".sidebar").count()}`);
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ phone width
+  {
+    const s = await session(browser, { token: TOKEN, viewport: { width: 390, height: 844 } });
+    const { page } = s;
+    await openApp(page);
+    const sidebarHidden = !(await page.locator(".sidebar.open").count());
+    await page.locator(".nav-toggle").click();
+    await sleep(400);
+    const drawer = (await page.locator(".sidebar.open").count()) === 1;
+    await page.locator(".sidebar .side-item", { hasText: "대시보드" }).first().click();
+    await sleep(700);
+    const closed = (await page.locator(".sidebar.open").count()) === 0;
+    const overflow = async () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const dashboard = await overflow();
+    await page.locator(".nav-toggle").click();
+    await sleep(300);
+    await page.locator(".sidebar .side-item", { hasText: "문지기" }).first().click();
+    await sleep(2500);
+    const chat = await overflow();
+    record("phone width: the menu is a drawer that closes after a choice, and no page scrolls sideways", sidebarHidden && drawer && closed && dashboard <= 1 && chat <= 1, `drawer opens=${drawer} closes=${closed} sideways overflow dashboard=${dashboard}px chat=${chat}px`);
+    await s.ctx.close();
+  }
+
+  await browser.close();
+} catch (err) {
+  console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+  results.push({ name: "the UI gate ran to the end", pass: false, detail: String(err instanceof Error ? err.message : err).slice(0, 200) });
+  if (/Executable doesn't exist|playwright install/.test(String(err))) console.error("\nChromium for Playwright is not installed: pnpm --filter @openbot/server exec playwright install chromium");
+} finally {
+  await stopServer();
+  fixture?.server.close();
+  await fsp.rm(dataDir, { recursive: true, force: true }).catch(() => undefined);
+}
+
+const failed = results.filter((r) => !r.pass);
+console.log(`\n=== UI gate: ${results.length - failed.length}/${results.length} passed ===`);
+for (const f of failed) console.log(`FAILED: ${f.name} — ${f.detail}`);
+process.exit(failed.length > 0 ? 1 : 0);

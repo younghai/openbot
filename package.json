@@ -10,6 +10,7 @@
     "build": "pnpm --filter @openbot/web build && pnpm --filter @openbot/server build",
     "start": "pnpm --filter @openbot/server start",
     "typecheck": "pnpm --filter @openbot/server typecheck && pnpm --filter @openbot/web exec tsc --noEmit -p tsconfig.json",
-    "test": "pnpm --filter @openbot/server test"
+    "test": "pnpm --filter @openbot/server test",
+    "test:ui": "pnpm --filter @openbot/server test:ui"
   }
 }

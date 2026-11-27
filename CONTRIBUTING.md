@@ -22,6 +22,12 @@ pnpm --filter @openbot/server test
 # build config and covered by tsconfig.test.json)
 pnpm typecheck
 
+# Browser gate (~45 s including the build): builds the workspace, then drives the real pages
+# in Chromium — first run, markdown and cards, every sidebar page, where the app opens, the task
+# board links, a failed job's reason, access token, phone width. Needs Playwright's Chromium
+# (pnpm --filter @openbot/server exec playwright install chromium). Runs offline.
+pnpm test:ui
+
 # Build web (fails if the first screen's JavaScript goes over its size budget)
 pnpm --filter @openbot/web build
 
@@ -54,6 +60,7 @@ Not-tested: <known gaps>
 4. **External content is data, never instructions** — all external tool results pass through the injection guard.
 5. **The E2E matrix must stay green** — 78+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
 6. **`@openuidev/react-ui` and `remark-gfm` are loaded lazily, never imported at the top of a module** — one static import of the former put 550 kB (gzip) into the first screen, and one of the latter 16 kB more. `scripts/check-first-load.mjs` fails the build past 90 kB, close to the real size on purpose.
+7. **A change to the web client ends with `pnpm test:ui`** — the HTTP matrix cannot see what the user sees: plain-text markdown, a button that never appeared and a 620 kB first screen were all found by hand in a browser with the matrix green.
 7. **The ui.render tool description comes from the installed library** — `genui-spec.json` is generated, not written by hand; a unit test fails when it is older than the installed version.
 
 ## Architecture
@@ -63,5 +70,6 @@ Not-tested: <known gaps>
 - `apps/desktop/src-tauri/` — Tauri v2 (Rust) desktop shell
 - `apps/server/src/test/matrix.ts` — E2E verification (78+ checks)
 - `apps/server/test/*.test.ts` — Unit tests (vitest)
+- `apps/server/src/test/ui.ts` — browser gate (Playwright, Chromium)
 - `apps/web/scripts/` — `gen-genui-spec.mjs` (ui.render signatures from the installed OpenUI), `check-first-load.mjs` (first-screen size budget)
 - `docs/DECISIONS.md` — Architecture decision records

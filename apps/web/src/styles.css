@@ -158,9 +158,11 @@ input:not([type="checkbox"]):not([type="radio"]):focus, textarea:focus, select:f
   box-shadow: 0 0 0 3px rgba(108, 140, 255, 0.12);
 }
 /* A checkbox keeps its own size whatever lays it out: in a grid cell or a flex row it stretched
-   to the full width (measured: 831 px in the model form) and the tick ended up far from its label. */
+   to the full width (measured: 831 px in the model form) and the tick ended up far from its label.
+   Spelled out in full — size and padding too — so that it does not depend on the text-field rule
+   above leaving checkboxes out. */
 input[type="checkbox"], input[type="radio"] {
-  width: 15px; height: 15px; margin: 0; flex: none; justify-self: start; accent-color: var(--accent); cursor: pointer;
+  width: 15px; height: 15px; margin: 0; padding: 0; flex: none; justify-self: start; accent-color: var(--accent); cursor: pointer;
 }
 textarea { resize: vertical; }
 

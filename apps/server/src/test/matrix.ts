@@ -1244,6 +1244,163 @@ let fixProviderId = "";
     `imageTurn=${d1} nextTurn=${d2} secondImage=${d3} toolStillWorks=${fixture.calls.pets > petsBefore} refused=${refusedBefore}→${refusedAfter} (once, then never sent) replies=${replies.length}`);
 }
 
+// ---------------------------------------------------------------- tool policy, second review
+// Measured before these checks existed: on an instance whose operator had chosen 잠금, one missing
+// policy row turned the preset into "custom", which let a workshop bot run terminal.exec unasked;
+// and a default-policy bot could delegate to a workshop bot, whose run then executed unasked.
+
+type PendingApproval = { id: string; bot_id: string; conversation_id: string; tool: string; status: string };
+const pendingFor = async (botId: string, tool = "terminal.exec"): Promise<PendingApproval | undefined> =>
+  ((await api("/api/approvals?status=pending")).body as PendingApproval[]).find((a) => a.bot_id === botId && a.tool === tool);
+const terminalExecuted = async (botId: string): Promise<boolean> =>
+  ((await api(`/api/audit?botId=${botId}`)).body as { tool: string; detail: string }[]).some((a) => a.tool === "terminal.exec" && a.detail === "executed");
+const denyAllPending = async (): Promise<void> => {
+  for (const a of (await api("/api/approvals?status=pending")).body as { id: string }[]) await api(`/api/approvals/${a.id}/deny`, { method: "POST" });
+};
+const newBot = (name: string, emoji: string) => api("/api/bots", { method: "POST", body: JSON.stringify({ name, emoji }) });
+const say = (convId: string, content: string) => api(`/api/conversations/${convId}/messages`, { method: "POST", body: JSON.stringify({ content }) });
+const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botId}`, { method: "PATCH", body: JSON.stringify({ policyPreset }) });
+
+// 40. 잠금 stays the strictest when a policy row is missing
+{
+  await api("/api/tool-policies/presets/locked/apply", { method: "POST" });
+  const bot = await newBot("LockBot", "🔒");
+  await setPreset(bot.body.id, "workshop");
+  // a tool row that did not exist when the instance was created: what an upgrade leaves for the boot seed
+  const { DatabaseSync } = await import("node:sqlite");
+  const rw = new DatabaseSync(path.join(dataDir, "openbot.db"));
+  rw.prepare("DELETE FROM tool_policies WHERE tool='knowledge.list'").run();
+  rw.close();
+  const readsLocked = (await api("/api/tool-policies/presets")).body.current === "locked";
+  autoApprove = false;
+  const r = await say(bot.body.conversationId, "terminal 로 run 해줘");
+  const asked = await waitFor(async () => Boolean(await pendingFor(bot.body.id)), 15_000, "a locked instance asks the workshop bot");
+  const ranUnasked = await terminalExecuted(bot.body.id);
+  await denyAllPending();
+  await waitJobDone(r.body.jobId, 30_000);
+  autoApprove = true;
+  // the boot seed fills the missing row with the operator's value, not with the seed list's default
+  await stopServer();
+  await startServer();
+  const row = ((await api("/api/tool-policies")).body as { tool: string; mode: string }[]).find((p) => p.tool === "knowledge.list");
+  const stillLocked = (await api("/api/tool-policies/presets")).body.current === "locked";
+  await api("/api/tool-policies/presets/safe/apply", { method: "POST" });
+  await api(`/api/bots/${bot.body.id}`, { method: "DELETE" });
+  record("잠금 stays the strictest when a policy row is missing",
+    readsLocked && asked && !ranUnasked && row?.mode === "ask" && stillLocked,
+    `preset with a row missing=${readsLocked ? "locked" : "not locked"} | workshop bot asked=${asked} ran unasked=${ranUnasked} | after restart: row=${row?.mode ?? "absent"}, preset=${stillLocked ? "locked" : "other"}`);
+}
+
+// 41. a delegated run holds the strictest policy of its chain
+{
+  const a = await newBot("ChainAlpha", "🔵");
+  const b = await newBot("ChainBeta", "🟠");
+  await setPreset(b.body.id, "workshop");
+  autoApprove = false;
+  const r = await say(a.body.conversationId, "ChainBeta 에게 위임해줘: terminal 실행");
+  const ownAsked = await waitFor(async () => Boolean(await pendingFor(a.body.id)), 15_000, "the bot the user addressed asks");
+  const own = await pendingFor(a.body.id);
+  if (own) await api(`/api/approvals/${own.id}/approve`, { method: "POST" });
+  const peerAsked = await waitFor(async () => Boolean(await pendingFor(b.body.id)), 15_000, "the delegated run asks");
+  const ranBeforeDecision = await terminalExecuted(b.body.id);
+  const peer = await pendingFor(b.body.id);
+  if (peer) await api(`/api/approvals/${peer.id}/approve`, { method: "POST" });
+  const outcome = await waitJobDone(r.body.jobId, 30_000);
+  autoApprove = true;
+  const executed = await terminalExecuted(b.body.id);
+  await api(`/api/bots/${a.body.id}`, { method: "DELETE" });
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("a delegated run holds the strictest policy of its chain (strict bot → workshop bot)",
+    ownAsked && peerAsked && !ranBeforeDecision && outcome === "done" && executed,
+    `addressed bot asked=${ownAsked} | delegated run asked=${peerAsked} ran before decision=${ranBeforeDecision} | job=${outcome} ran after approval=${executed}`);
+}
+
+// 42. the chain rule does not stop two workshop bots from working together
+{
+  const a = await newBot("ChainGamma", "🟢");
+  const b = await newBot("ChainDelta", "🟡");
+  await setPreset(a.body.id, "workshop");
+  await setPreset(b.body.id, "workshop");
+  const r = await send(a.body.conversationId, "ChainDelta 에게 위임해줘: terminal 실행");
+  const approvals = ((await api("/api/approvals")).body as PendingApproval[]).filter((x) => [a.body.id, b.body.id].includes(x.bot_id) && x.tool === "terminal.exec");
+  const deltaRan = await terminalExecuted(b.body.id);
+  await api(`/api/bots/${a.body.id}`, { method: "DELETE" });
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("two workshop bots delegate without asking",
+    r.status === "done" && approvals.length === 0 && deltaRan,
+    `job=${r.status} approvals=${approvals.length} delegated bot ran=${deltaRan}`);
+}
+
+// 43. a saved "always" allowance belongs to the bot the user talks to, not to whoever delegates to it
+// research.report asks under every preset, so the workshop bot asks for it directly too — which is
+// what lets the user save "always" for it before a delegation tries to use that allowance.
+{
+  const tool = "research.report";
+  const a = await newBot("ChainEpsilon", "🟣");
+  const b = await newBot("ChainZeta", "🔴");
+  await setPreset(b.body.id, "workshop");
+  const approvalsFor = async (botId: string): Promise<number> =>
+    ((await api("/api/approvals")).body as PendingApproval[]).filter((x) => x.bot_id === botId && x.tool === tool).length;
+  autoApprove = false;
+  const first = await say(b.body.conversationId, "보고서 작성해줘");
+  const firstAsked = await waitFor(async () => Boolean(await pendingFor(b.body.id, tool)), 15_000, "the direct run asks");
+  const row = await pendingFor(b.body.id, tool);
+  if (row) await api(`/api/approvals/${row.id}/approve`, { method: "POST", body: JSON.stringify({ scope: "always" }) });
+  await waitJobDone(first.body.jobId, 30_000);
+  const saved = ((await api("/api/approval-allows")).body as { bot_id: string; tool: string }[]).some((x) => x.bot_id === b.body.id && x.tool === tool);
+  // directly: the saved allowance applies
+  const before = await approvalsFor(b.body.id);
+  const direct = await say(b.body.conversationId, "보고서 다시 작성해줘");
+  await waitJobDone(direct.body.jobId, 30_000);
+  const directAsked = (await approvalsFor(b.body.id)) - before;
+  // through a delegation from a default-policy bot: it does not
+  const via = await say(a.body.conversationId, `ChainZeta 에게 위임해줘: 보고서 작성`);
+  await waitFor(async () => Boolean(await pendingFor(a.body.id, tool)), 15_000, "addressed bot asks");
+  const own = await pendingFor(a.body.id, tool);
+  if (own) await api(`/api/approvals/${own.id}/approve`, { method: "POST" });
+  const viaAsked = await waitFor(async () => Boolean(await pendingFor(b.body.id, tool)), 15_000, "delegated run asks despite the allowance");
+  await denyAllPending();
+  await waitJobDone(via.body.jobId, 30_000);
+  autoApprove = true;
+  await api(`/api/bots/${a.body.id}`, { method: "DELETE" });
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("a saved 'always' allowance does not follow a delegation",
+    firstAsked && saved && directAsked === 0 && viaAsked,
+    `first direct run asked=${firstAsked} allowance saved=${saved} | next direct run asked ${directAsked}× | delegated run asked=${viaAsked}`);
+}
+// 44. PATCH /bots/:id applies the rules POST does
+{
+  const b = await newBot("PatchBot", "🧪");
+  const patch = (body: Record<string, unknown>) => api(`/api/bots/${b.body.id}`, { method: "PATCH", body: JSON.stringify(body) });
+  const modal = await patch({ name: "바뀐 이름", emoji: "🧪", persona: "p", providerId: null, computerId: null, ttsProvider: "browser", policyPreset: null });
+  const rejected = [
+    await patch({ name: "" }),
+    await patch({ status: "sleeping" }),
+    await patch({ ttsProvider: "nope" }),
+    await patch({ policyPreset: "yolo" }),
+  ];
+  const row = ((await api("/api/bootstrap")).body as { bots: { id: string; name: string; status: string }[] }).bots.find((x) => x.id === b.body.id);
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("PATCH /bots/:id applies the rules POST does (null model allowed; empty name, unknown status/preset rejected)",
+    modal.status === 200 && rejected.every((r) => r.status === 400) && row?.name === "바뀐 이름" && row?.status === "active",
+    `edit-modal body=${modal.status} | rejected=${rejected.map((r) => r.status).join(",")} | stored name="${row?.name}" status=${row?.status}`);
+}
+
+// 45. a duplicate keeps the bot's model and computer
+{
+  const p = await api("/api/providers", { method: "POST", body: JSON.stringify({ name: "fixture-dup", kind: "openai-compatible", baseUrl: `http://127.0.0.1:${fixture.port}/v1`, apiKey: "fixture-key", model: "fixture-dup" }) });
+  const src = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "DupSrc", emoji: "📋", providerId: p.body.id }) });
+  await api(`/api/bots/${src.body.id}`, { method: "PATCH", body: JSON.stringify({ computerId: teamComputerId }) });
+  const dup = await api(`/api/bots/${src.body.id}/duplicate`, { method: "POST" });
+  const copy = ((await api("/api/bootstrap")).body as { bots: { id: string; provider_id: string | null; computer_id: string | null }[] }).bots.find((x) => x.id === dup.body.id);
+  await api(`/api/bots/${dup.body.id}`, { method: "DELETE" });
+  await api(`/api/bots/${src.body.id}`, { method: "DELETE" });
+  await api(`/api/providers/${p.body.id}`, { method: "DELETE" });
+  record("a duplicate keeps the bot's model and computer",
+    dup.status === 201 && copy?.provider_id === p.body.id && copy?.computer_id === teamComputerId,
+    `duplicate=${dup.status} model kept=${copy?.provider_id === p.body.id} computer kept=${copy?.computer_id === teamComputerId}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

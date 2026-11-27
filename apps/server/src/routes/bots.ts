@@ -27,25 +27,35 @@ botsRouter.post("/bots", async (c) => {
   return c.json({ id, conversationId: conv.id }, 201);
 });
 
+// The same rules as creating one. This route used to copy name, status, persona and the rest
+// unchecked, so an empty name or an unknown status could be saved here and nowhere else.
+// The edit modal sends null to take a bot off its model or computer, so those two accept null.
+const UpdateBot = CreateBot.partial().extend({
+  providerId: z.string().nullable().optional(),
+  computerId: z.string().nullable().optional(),
+  status: z.enum(["active", "paused"]).optional(),
+  policyPreset: z.unknown().optional(), // "" | null = follow the global policy; checked by normalizeBotPreset
+});
+const COLUMN: Record<string, string> = { providerId: "provider_id", computerId: "computer_id", ttsProvider: "tts_provider" };
+
 botsRouter.patch("/bots/:id", async (c) => {
-  const body = await c.req.json<Record<string, unknown>>();
+  const parsed = UpdateBot.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: "invalid body", issues: parsed.error.issues.slice(0, 3) }, 400);
+  const body = parsed.data;
   const bot = db.prepare("SELECT * FROM bots WHERE id=?").get(c.req.param("id")) as Record<string, unknown> | undefined;
   if (!bot) return c.json({ error: "bot not found" }, 404);
-  const fields: Record<string, unknown> = {};
-  for (const key of ["name", "emoji", "persona", "providerId", "computerId", "ttsProvider", "status"]) {
-    if (body[key] !== undefined) fields[key] = body[key];
-  }
-  const col = (k: string): string => ({ providerId: "provider_id", computerId: "computer_id", ttsProvider: "tts_provider" } as Record<string, string>)[k] ?? k;
-  if (body.policyPreset !== undefined) {
+  const { policyPreset, ...fields } = body;
+  if (policyPreset !== undefined) {
     const { normalizeBotPreset } = await import("../approvals.js");
     try {
-      db.prepare("UPDATE bots SET policy_preset=? WHERE id=?").run(normalizeBotPreset(body.policyPreset), String(bot.id));
+      db.prepare("UPDATE bots SET policy_preset=? WHERE id=?").run(normalizeBotPreset(policyPreset), String(bot.id));
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   }
-  const sets = Object.keys(fields).map((k) => `${col(k)}=?`).join(", ");
-  if (sets) db.prepare(`UPDATE bots SET ${sets} WHERE id=?`).run(...(Object.values(fields) as (string | number | null)[]), String(bot.id));
+  const keys = Object.keys(fields) as (keyof typeof fields)[];
+  const sets = keys.map((k) => `${COLUMN[k] ?? k}=?`).join(", ");
+  if (sets) db.prepare(`UPDATE bots SET ${sets} WHERE id=?`).run(...keys.map((k) => fields[k] ?? null), String(bot.id));
   if (fields.status === "active") void import("../queue.js").then((m) => m.kickQueue());
   return c.json({ ok: true });
 });
@@ -95,8 +105,10 @@ botsRouter.post("/bots/:id/duplicate", (c) => {
   if (!src) return c.json({ error: "bot not found" }, 404);
   const id = uid();
   const name = String(src.name) + " (\uc0ac\ubcf8)";
-  db.prepare("INSERT INTO bots (id, name, emoji, persona, tts_provider, status, created_at, policy_preset) VALUES (?,?,?,?,?,'active',?,?)").run(
-    id, name, String(src.emoji ?? "\ud83e\udd16"), String(src.persona ?? ""), String(src.tts_provider ?? "browser"), now(), (src.policy_preset as string | null) ?? null
+  // the copy keeps the model and computer of the original: left out, it silently ran on the default ones
+  db.prepare("INSERT INTO bots (id, name, emoji, persona, tts_provider, status, created_at, policy_preset, provider_id, computer_id) VALUES (?,?,?,?,?,'active',?,?,?,?)").run(
+    id, name, String(src.emoji ?? "\ud83e\udd16"), String(src.persona ?? ""), String(src.tts_provider ?? "browser"), now(), (src.policy_preset as string | null) ?? null,
+    (src.provider_id as string | null) ?? null, (src.computer_id as string | null) ?? null
   );
   const conv = getOrCreateDmConversation(id);
   return c.json({ id, name, conversationId: conv.id }, 201);

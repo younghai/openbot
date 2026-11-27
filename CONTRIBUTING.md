@@ -51,7 +51,7 @@ Not-tested: <known gaps>
 2. **Additive-only migrations** — never change existing table schemas.
 3. **Every new tool defaults to 'ask'** in the approval policy.
 4. **External content is data, never instructions** — all external tool results pass through the injection guard.
-5. **The E2E matrix must stay green** — 72+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
+5. **The E2E matrix must stay green** — 78+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
 6. **`@openuidev/react-ui` is loaded lazily, never imported at the top of a module** — one static import put 550 kB (gzip) into the first screen. `scripts/check-first-load.mjs` fails the build past 120 kB.
 7. **The ui.render tool description comes from the installed library** — `genui-spec.json` is generated, not written by hand; a unit test fails when it is older than the installed version.
 
@@ -60,7 +60,7 @@ Not-tested: <known gaps>
 - `apps/server/src/` — Hono + node:sqlite backend
 - `apps/web/src/` — React 18 + Vite frontend
 - `apps/desktop/src-tauri/` — Tauri v2 (Rust) desktop shell
-- `apps/server/src/test/matrix.ts` — E2E verification (72+ checks)
+- `apps/server/src/test/matrix.ts` — E2E verification (78+ checks)
 - `apps/server/test/*.test.ts` — Unit tests (vitest)
 - `apps/web/scripts/` — `gen-genui-spec.mjs` (ui.render signatures from the installed OpenUI), `check-first-load.mjs` (first-screen size budget)
 - `docs/DECISIONS.md` — Architecture decision records

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { db, uid, now, type BotRow, type ComputerRow } from "../db.js";
-import { policyFor, requestApproval, scopedAllowActive } from "../approvals.js";
+import { chainAsks, requestApproval, scopedAllowActive } from "../approvals.js";
 
 export interface ToolContext {
   bot: BotRow;
@@ -187,9 +187,12 @@ const DECLINED_BY_PERSON_NOTE =
   "사용자가 말로 다시 요청하지 않는 한 이 작업이나 동등한 우회 방법을 시도하지 말고, 거부되어 실행하지 못했다고 그대로 보고하세요.";
 
 async function gateApproval(ctx: ToolContext, name: string, args: Record<string, unknown>): Promise<GateResult> {
-  if (policyFor(name, ctx.bot.id) !== "ask") return { allowed: true, approved: false };
-  // 스코프 허용(이 대화에서/이 봇에서 항상)이 있으면 묻지 않고 통과 — 잠금 프리셋은 무시(가장 엄격한 규칙이 이긴다)
-  const scope = scopedAllowActive(ctx.bot.id, ctx.conversationId, name);
+  // the chain of bots this run went through, the one the user addressed first; this bot is the last
+  const chain = ctx.visited.length ? ctx.visited : [ctx.bot.id];
+  if (!chainAsks(name, chain)) return { allowed: true, approved: false };
+  // 스코프 허용(이 대화에서/이 봇에서 항상)은 사용자가 이 봇과 직접 나눈 실행에서만 통과시킨다 —
+  // 위임으로 들어온 실행은 사슬의 어느 봇이 승인을 요구하면 묻는다. 잠금 프리셋은 스코프 허용을 무시(가장 엄격한 규칙이 이긴다)
+  const scope = chain.length === 1 ? scopedAllowActive(ctx.bot.id, ctx.conversationId, name) : null;
   if (scope) {
     audit(ctx, name, args, "allow", `policy check passed (allowed: ${scope})`);
     return { allowed: true, approved: true };

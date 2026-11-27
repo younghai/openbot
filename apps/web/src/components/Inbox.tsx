@@ -28,6 +28,9 @@ export function Inbox({ boot }: { boot: Bootstrap }): JSX.Element {
   const botName = (id: string | null) => boot.bots.find((b) => b.id === id)?.name ?? "(bot)";
   const pending = rows.filter((r) => r.status === "pending");
   const decided = rows.filter((r) => r.status !== "pending").slice(0, 20);
+  // bots that carry a policy of their own: applying a preset here replaces it for all of them
+  const ownPolicy = boot.bots.filter((b) => b.policy_preset);
+  const presetName = (id: string) => presets.find((p) => p.id === id)?.name ?? id;
 
   const decide = async (id: string, kind: "approve" | "deny", scope?: "conversation" | "always") => {
     try {
@@ -66,7 +69,15 @@ export function Inbox({ boot }: { boot: Bootstrap }): JSX.Element {
           {currentPreset === "custom" && <span className="badge warn">사용자 정의</span>}
         </div>
         <p className="muted small" style={{ marginBottom: 0 }}>
-          {presets.find((p) => p.id === currentPreset)?.description ?? "정책 테이블이 프리셋과 다르게 수동 수정되었습니다."}
+          {presets.find((p) => p.id === currentPreset)?.description ?? "정책 테이블이 프리셋과 다르게 수동 수정되었습니다. 이 상태에서는 봇별 정책과 저장된 허용 규칙이 전체 정책보다 우선하니 프리셋을 다시 적용하세요."}
+        </p>
+        <p className="muted small" style={{ marginBottom: 0 }}>
+          프리셋을 적용하면 <b>모든 봇</b>의 정책이 바뀌고, 봇별로 지정한 정책은 지워집니다.
+          {ownPolicy.length > 0 && (
+            <>
+              {" "}봇별 정책을 가진 봇: {ownPolicy.map((b) => `${b.emoji} ${b.name}(${presetName(b.policy_preset as string)})`).join(", ")}
+            </>
+          )}
         </p>
       </div>
       {pending.length === 0 && <div className="card muted">대기 중인 승인 요청이 없습니다.</div>}

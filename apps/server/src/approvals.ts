@@ -1,5 +1,6 @@
 import { db, uid, now } from "./db.js";
 import { broadcast } from "./events.js";
+import { POLICY_PRESETS, derivePolicyPreset, presetMismatches, type PolicyPreset } from "./policy-presets.js";
 
 /**
  * Tool approval queue: side-effecting tools wait for a human decision before
@@ -72,7 +73,7 @@ export function botPolicyPreset(botId: string | null | undefined): PolicyPreset 
  */
 export function policyFor(tool: string, botId?: string | null): "allow" | "ask" {
   const own = botPolicyPreset(botId)?.changes[tool];
-  if (own && currentPolicyPreset() !== "locked") return own;
+  if (own && !policyIsLocked()) return own;
   const row = db.prepare("SELECT mode FROM tool_policies WHERE tool=?").get(tool) as { mode: string } | undefined;
   return row?.mode === "allow" ? "allow" : "ask";
 }
@@ -81,68 +82,9 @@ export function listToolPolicies(): { tool: string; mode: string }[] {
   return db.prepare("SELECT tool, mode FROM tool_policies ORDER BY tool").all() as { tool: string; mode: string }[];
 }
 
-// ---------------------------------------------------------------- policy presets (data)
+// ---------------------------------------------------------------- policy presets (data lives in policy-presets.ts)
 
-export interface PolicyPreset {
-  id: string;
-  name: string;
-  description: string;
-  changes: Record<string, "allow" | "ask">;
-}
-
-export const POLICY_PRESETS: PolicyPreset[] = [
-  {
-    id: "safe",
-    name: "기본 (안전)",
-    description: "부작용 도구(터미널·파일 쓰기·브라우저 조작·화면 캡처)는 매번 승인. 읽기 전용은 자동 허용.",
-    changes: {
-      "terminal.exec": "ask", "fs.write": "ask", "python.exec": "ask",
-      "browser.open": "ask", "browser.click": "ask", "browser.type": "ask",
-      "desktop.screenshot": "allow", "desktop.list_apps": "allow", "desktop.snapshot": "allow", "desktop.act": "ask", "browser.fetch": "allow", "search.web": "allow",
-      "arxiv.search": "allow", "pubmed.search": "allow", "research.report": "ask", "ui.render": "allow",
-      "knowledge.index": "allow", "knowledge.search": "allow", "knowledge.list": "allow",
-      "email.send": "ask", "email.status": "allow",
-      "phone.sms": "ask", "phone.call": "ask", "phone.status": "allow",
-      "payment.send": "ask", "payment.status": "allow",
-      "computer.request_help": "allow", "computer.request_secret": "allow",
-      "ask_person": "allow", "routine.create": "allow", "routine.list": "allow", "routine.delete": "ask",
-    },
-  },
-  {
-    id: "workshop",
-    name: "로컬 작업장",
-    description: "워크스페이스 안 터미널·파일 쓰기 자동 허용(일상 자동화용). 브라우저 조작·화면 캡처는 승인 유지.",
-    changes: {
-      "terminal.exec": "allow", "fs.write": "allow", "python.exec": "allow",
-      "browser.open": "ask", "browser.click": "ask", "browser.type": "ask",
-      "desktop.screenshot": "allow", "desktop.list_apps": "allow", "desktop.snapshot": "allow", "desktop.act": "ask", "browser.fetch": "allow", "search.web": "allow",
-      "arxiv.search": "allow", "pubmed.search": "allow", "research.report": "ask", "ui.render": "allow",
-      "knowledge.index": "allow", "knowledge.search": "allow", "knowledge.list": "allow",
-      "email.send": "ask", "email.status": "allow",
-      "phone.sms": "ask", "phone.call": "ask", "phone.status": "allow",
-      "payment.send": "ask", "payment.status": "allow",
-      "computer.request_help": "allow", "computer.request_secret": "allow",
-      "ask_person": "allow", "routine.create": "allow", "routine.list": "allow", "routine.delete": "ask",
-    },
-  },
-  {
-    id: "locked",
-    name: "잠금 (최대 보수)",
-    description: "웹 fetch·검색을 포함해 거의 모든 도구가 승인 필요. 외부 반출 우려가 있을 때.",
-    changes: {
-      "terminal.exec": "ask", "fs.write": "ask", "python.exec": "ask",
-      "browser.open": "ask", "browser.click": "ask", "browser.type": "ask",
-      "desktop.screenshot": "ask", "desktop.list_apps": "ask", "desktop.snapshot": "ask", "desktop.act": "ask", "browser.fetch": "ask", "search.web": "ask",
-      "arxiv.search": "ask", "pubmed.search": "ask", "research.report": "ask", "ui.render": "allow",
-      "knowledge.index": "ask", "knowledge.search": "ask", "knowledge.list": "ask",
-      "email.send": "ask", "email.status": "ask",
-      "phone.sms": "ask", "phone.call": "ask", "phone.status": "ask",
-      "payment.send": "ask", "payment.status": "ask",
-      "computer.request_help": "allow", "computer.request_secret": "allow",
-      "ask_person": "allow", "routine.create": "allow", "routine.list": "allow", "routine.delete": "ask",
-    },
-  },
-];
+export { POLICY_PRESETS, type PolicyPreset } from "./policy-presets.js";
 
 /** Applying a preset here makes it the policy of EVERY bot: per-bot presets are cleared. */
 export function applyPolicyPreset(presetId: string): PolicyPreset {
@@ -162,15 +104,38 @@ export function normalizeBotPreset(value: unknown): string | null {
   return id;
 }
 
-/** Which preset the current tool_policies rows match (derived, not stored). */
+/** Which preset the current tool_policies rows are an instance of (derived, not stored). */
 export function currentPolicyPreset(): string {
+  return derivePolicyPreset(db.prepare("SELECT tool, mode FROM tool_policies").all() as { tool: string; mode: string }[]);
+}
+
+/** True while the operator's own preset is 잠금 — it outranks every bot's own preset and every saved allowance. */
+export function policyIsLocked(): boolean {
+  return currentPolicyPreset() === "locked";
+}
+
+/**
+ * Whether a tool call has to ask when its run has passed through several bots.
+ *
+ * A delegated run holds every policy in its chain: the bot the user addressed and each bot the
+ * job went through. bot.delegate is allowed for every bot, and a peer used to run under its own
+ * policy alone — measured: a default-policy bot delegated to a workshop bot, and the workshop bot
+ * ran terminal.exec unasked. The strictest rule in the chain wins.
+ */
+export function chainAsks(tool: string, botIds: readonly string[]): boolean {
+  return botIds.some((id) => policyFor(tool, id) === "ask");
+}
+
+// Rows that fit no preset show as "사용자 정의" in the 승인 Inbox and do not outrank a bot's own
+// preset. An instance can only get there by hand-edited rows: until presets were derived from the
+// rows that exist, a tool added by a later version was seeded with this list's default instead of
+// the operator's choice, and a locked instance turned into "custom" without anyone touching it.
+{
   const rows = db.prepare("SELECT tool, mode FROM tool_policies").all() as { tool: string; mode: string }[];
-  const map = new Map(rows.map((r) => [r.tool, r.mode]));
-  for (const preset of POLICY_PRESETS) {
-    const matches = Object.entries(preset.changes).every(([tool, mode]) => map.get(tool) === mode);
-    if (matches) return preset.id;
+  if (derivePolicyPreset(rows) === "custom") {
+    const closest = [...POLICY_PRESETS].sort((a, b) => presetMismatches(rows, a) - presetMismatches(rows, b))[0];
+    console.warn(`[openbot] tool policies match no preset (${presetMismatches(rows, closest)} tool(s) differ from '${closest.name}'). They do not outrank per-bot presets or saved allowances — re-apply a preset in 승인 Inbox.`);
   }
-  return "custom";
 }
 
 function getApproval(id: string): ApprovalRow | undefined {
@@ -189,7 +154,7 @@ function getApproval(id: string): ApprovalRow | undefined {
 export type AllowScope = "once" | "conversation" | "always";
 
 export function scopedAllowActive(botId: string, conversationId: string | null, tool: string): string | null {
-  if (currentPolicyPreset() === "locked") return null; // locked outranks every saved allowance
+  if (policyIsLocked()) return null; // locked outranks every saved allowance
   const conv = conversationId ?? "";
   const row = db.prepare(
     "SELECT scope FROM approval_allows WHERE tool=? AND bot_id=? AND (scope='bot' OR (scope='conversation' AND conversation_id=?)) LIMIT 1"

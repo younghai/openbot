@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH, ensureDirs } from "./config.js";
+import { POLICY_PRESETS, derivePolicyPreset } from "./policy-presets.js";
 
 ensureDirs();
 
@@ -224,8 +225,13 @@ CREATE TABLE IF NOT EXISTS approval_allows (
     ["routine.list", "allow"],
     ["routine.delete", "ask"],
   ];
+  // A tool this version added gets the value of the preset the operator already chose, not the
+  // default from the list above. Seeded with the default instead, it contradicted the preset: a
+  // locked instance then read as "custom" (measured) and stopped outranking per-bot presets.
+  const existing = db.prepare("SELECT tool, mode FROM tool_policies").all() as { tool: string; mode: string }[];
+  const chosen = POLICY_PRESETS.find((p) => p.id === derivePolicyPreset(existing));
   const ins = db.prepare("INSERT OR IGNORE INTO tool_policies (tool, mode) VALUES (?,?)");
-  for (const [tool, mode] of seed) ins.run(tool, mode);
+  for (const [tool, mode] of seed) ins.run(tool, chosen?.changes[tool] ?? mode);
 }
 
 

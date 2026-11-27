@@ -1,7 +1,7 @@
 # OpenBot — 셀프호스팅 AI 팀원 플랫폼
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-72%20E2E%20%2B%2043%20unit-brightgreen)](#검증)
+[![tests](https://img.shields.io/badge/tests-78%20E2E%20%2B%2049%20unit-brightgreen)](#검증)
 
 **A self-hosted bot platform — your own Grok Bot alternative.** 텔레그램·디스코드·슬랙·이메일·전화로 연결되는 AI 팀원을 내 머신에서 운영하세요. API 키 없이 시작하고, Ollama로 완전 로컬로 돌리거나, OpenAI/Anthropic 키를 가져와 쓸 수 있습니다.
 
@@ -58,7 +58,7 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 | 메타 | `bot.delegate` · `subagent.run` · `ask_person`(능동 질문) · `routine.create/list/delete`(루틴 자기관리) · `ui.render`(제너러티브 UI) |
 | 동적 | MCP(stdio/HTTP) · OpenAPI · Composio · Pipedream · Treg — 카탈로그에서 원클릭 등록(Context7·DeepWiki 등 키 없는 소스 포함) |
 
-모든 도구는 단일 게이트웨이(`executeTool`) 통과: **정책 → 체크포인트 → 감사 → 실행**. 전역 정책 프리셋은 3종(안전/로컬 작업장/잠금)입니다. 템플릿으로 만든 봇은 그 템플릿의 정책을 **자기에게만** 적용합니다(봇 편집에서 바꿀 수 있고, 채팅 머리글에 "터미널 자동 허용"으로 표시). 승인 화면에서 프리셋을 적용하면 모든 봇이 그 정책을 따르고, `잠금`은 어떤 봇의 설정보다 우선합니다.
+모든 도구는 단일 게이트웨이(`executeTool`) 통과: **정책 → 체크포인트 → 감사 → 실행**. 전역 정책 프리셋은 3종(안전/로컬 작업장/잠금)입니다. 템플릿으로 만든 봇은 그 템플릿의 정책을 **자기에게만** 적용합니다(봇 편집에서 바꿀 수 있고, 채팅 머리글에 "터미널 자동 허용"으로 표시). 승인 화면에서 프리셋을 적용하면 모든 봇이 그 정책을 따르고, `잠금`은 어떤 봇의 설정보다 우선합니다. 봇이 다른 봇에게 일을 위임하면 그 실행은 **거쳐온 모든 봇의 정책 중 가장 엄격한 것**을 따릅니다. 그래서 승인이 필요한 봇이 너그러운 봇에게 부탁하는 방식으로 정책을 우회할 수 없고, "이 봇에서 항상 허용" 규칙은 사용자가 직접 말한 실행에만 적용됩니다.
 
 ### 채널 6종
 
@@ -115,8 +115,8 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 
 ## 검증
 
-- **E2E 매트릭스 72항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함
-- **유닛테스트 43건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처
+- **E2E 매트릭스 78항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함
+- **유닛테스트 49건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정
 - 실모델 E2E(qwen3.5:4b): 스트리밍 + 도구 호출 + 승인 + 텔레그램 게이트웨이
 - **첫 화면 JS 78kB(gzip)** — 차트·마크다운 라이브러리(약 680kB gzip)는 앱이 뜬 뒤 대기 시간에 내려받습니다. 빌드가 첫 로딩 상한(120kB)을 검사해서 넘으면 실패합니다
 - 감사 원칙: **모든 행동은 실행 전에 결정되고 실행 후에 기록된다**

@@ -15,10 +15,12 @@ import { Dashboard } from "./components/Dashboard";
 import { Files } from "./components/Files";
 import { Wizard } from "./components/Wizard";
 import { SearchModal } from "./components/SearchModal";
+import { Welcome } from "./components/Welcome";
 import { prefetchOpenUI } from "./components/Markdown";
 
 export type Page =
   | { kind: "chat"; conversationId: string }
+  | { kind: "welcome" }
   | { kind: "channels" }
   | { kind: "board" }
   | { kind: "inbox" }
@@ -36,13 +38,14 @@ const LAST_CHAT_KEY = "openbotLastChat";
  * Where the app opens: the conversation the user was last in, else the first bot's. The start page
  * used to be the channels page for everyone, so a returning user with bots and conversations landed
  * on "채널이 없습니다" every time (measured). A remembered conversation that no longer exists is
- * not found here and falls through to the first one.
+ * not found here and falls through to the first one. With nothing to open yet, the page that
+ * makes the first bot.
  */
 function landingPage(boot: Bootstrap): Page {
   const remembered = boot.conversations.find((c) => c.id === localStorage.getItem(LAST_CHAT_KEY));
   const firstDm = boot.conversations.find((c) => c.kind === "dm" && c.bot_id);
   const target = remembered ?? firstDm;
-  return target ? { kind: "chat", conversationId: target.id } : { kind: "channels" };
+  return target ? { kind: "chat", conversationId: target.id } : { kind: "welcome" };
 }
 
 export function App(): JSX.Element {
@@ -342,7 +345,7 @@ export function App(): JSX.Element {
               </button>
               <button className={`side-item sub ${page.kind === "sources" ? "active" : ""}`} onClick={() => setPage({ kind: "sources" })}>
                 <span className="side-emoji">🔌</span>
-                <span className="side-name">툴 소스</span>
+                <span className="side-name">도구 연결</span>
               </button>
               <button className={`side-item sub ${page.kind === "settings" ? "active" : ""}`} onClick={() => setPage({ kind: "settings" })}>
                 <span className="side-emoji">⚙️</span>
@@ -367,16 +370,19 @@ export function App(): JSX.Element {
       <ErrorToast />
       <main className="main">
         {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} boot={boot} refresh={refresh} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
-        {page.kind === "channels" && <Channels boot={boot} refresh={refresh} onOpen={(id) => setPage({ kind: "chat", conversationId: id })} />}
-        {page.kind === "board" && <Board boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} />}
+        {page.kind === "channels" && <Channels boot={boot} refresh={refresh} onOpen={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
+        {page.kind === "board" && <Board boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
+        {page.kind === "welcome" && (
+          <Welcome boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />
+        )}
         {page.kind === "dashboard" && <Dashboard />}
         {page.kind === "files" && <Files boot={boot} />}
         {page.kind === "inbox" && <Inbox boot={boot} />}
         {page.kind === "computers" && <Computers boot={boot} refresh={refresh} />}
-        {page.kind === "routines" && <Routines boot={boot} refresh={refresh} />}
+        {page.kind === "routines" && <Routines boot={boot} refresh={refresh} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "sources" && <ToolSources boot={boot} refresh={refresh} />}
-        {page.kind === "settings" && <Settings boot={boot} refresh={refresh} />}
-        {page.kind === "audit" && <AuditLog boot={boot} />}
+        {page.kind === "settings" && <Settings boot={boot} refresh={refresh} onMakeBot={() => setPage({ kind: "welcome" })} />}
+        {page.kind === "audit" && <AuditLog boot={boot} onMakeBot={() => setPage({ kind: "welcome" })} />}
       </main>
       </div>
     </>

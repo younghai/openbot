@@ -1,19 +1,33 @@
 import React, { useState } from "react";
 import { api } from "../api";
 import type { Bootstrap } from "../types";
+import { NeedsBot } from "./Welcome";
 
 export function Channels({
   boot,
   refresh,
   onOpen,
+  onMakeBot,
 }: {
   boot: Bootstrap;
   refresh: () => void;
   onOpen: (conversationId: string) => void;
+  onMakeBot?: () => void;
 }): JSX.Element {
   const [title, setTitle] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const channels = boot.conversations.filter((c) => c.kind === "channel");
+
+  // a channel needs member bots; with none the form below is a form with nothing to put in it
+  if (boot.bots.length === 0) {
+    return (
+      <div className="page">
+        <h2>공유 채널</h2>
+        <p className="muted">여러 봇이 함께 참여하는 대화방입니다. 메시지를 보내면 모든 멤버 봇이 순서대로 답합니다.</p>
+        <NeedsBot reason="채널은 멤버 봇이 있어야 만들 수 있습니다." onMakeBot={onMakeBot} />
+      </div>
+    );
+  }
 
   return (
     <div className="page">

@@ -47,7 +47,7 @@ export function ToolSources({ boot, refresh }: { boot: Bootstrap; refresh: () =>
 
   return (
     <div className="page">
-      <h2>툴 소스</h2>
+      <h2>도구 연결</h2>
       <p className="muted">
         원격 MCP 서버, OpenAPI 스펙, Composio, Pipedream Connect, Treg를 연결하면 그 도구들이 모든 봇에게 노출됩니다
         (예: <code>mcp.github.create_issue</code>).
@@ -145,7 +145,7 @@ export function ToolSources({ boot, refresh }: { boot: Bootstrap; refresh: () =>
         {feedback && <p className="small feedback">{feedback}</p>}
       </div>
 
-      {boot.toolSources.length === 0 && <p className="muted">연결된 툴 소스가 없습니다.</p>}
+      {boot.toolSources.length === 0 && <p className="muted">아직 연결된 도구가 없습니다 — 아래 카탈로그에서 골라 추가하면 모든 봇이 그 도구를 쓸 수 있습니다.</p>}
       {boot.toolSources.map((s) => (
         <div key={s.id} className="card row">
           <div>

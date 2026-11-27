@@ -427,6 +427,22 @@ code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; font-si
 .template-card:disabled { opacity: 0.5; cursor: wait; transform: none; }
 .template-card .badge { align-self: center; }
 
+/* first screen of an instance with no bot yet */
+.welcome { max-width: 1040px; }
+.welcome-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 16px 0; }
+.welcome-card { min-height: 172px; font: inherit; }
+.welcome-icon { font-size: 26px; line-height: 1; }
+.welcome-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.welcome-blank { margin-top: 6px; }
+.welcome-blank .row input { flex: 1; min-width: 0; width: auto; }
+.welcome-card .btn, .welcome-blank .btn { flex: none; white-space: nowrap; }
+.welcome-foot { margin-top: 18px; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+/* a page that is one step of a flow says what the next step is */
+.next-step { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; border-color: var(--accent); }
+/* one card per row at phone width: side by side they were too narrow for the button's text */
+@media (max-width: 700px) { .welcome-grid { grid-template-columns: 1fr; } .next-step .btn { width: 100%; } }
+
 /* scrollbar */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }

@@ -2,9 +2,20 @@ import React, { useEffect, useState } from "react";
 import { api, friendlyMessage } from "../api";
 import type { Bootstrap, ModelPreset, PresetModel, Prompt, TtsProvider } from "../types";
 
-export function Settings({ boot, refresh }: { boot: Bootstrap; refresh: () => void }): JSX.Element {
+export function Settings({ boot, refresh, onMakeBot }: { boot: Bootstrap; refresh: () => void; onMakeBot?: () => void }): JSX.Element {
   return (
     <div className="page">
+      {/* The wizard's "건너뛰고 먼저 설정 보기" lands here with no bot. The page then offered no way
+          to make one — the next step was a button in another column. */}
+      {boot.bots.length === 0 && onMakeBot && (
+        <div className="card next-step">
+          <div>
+            <strong>모델을 정했으면 이제 첫 봇을 만듭니다.</strong>
+            <div className="muted small">모델 없이도 만들 수 있습니다 — 흉내낸 답을 내다가, 모델을 연결하면 진짜로 답합니다.</div>
+          </div>
+          <button className="btn primary" onClick={onMakeBot}>봇 만들기 →</button>
+        </div>
+      )}
       <ProviderSection boot={boot} refresh={refresh} />
       <ModelPullSection refresh={refresh} />
       <PromptLibrarySection refresh={refresh} />

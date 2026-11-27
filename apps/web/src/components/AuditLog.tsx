@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import type { AuditRow, Bootstrap } from "../types";
+import { NeedsBot } from "./Welcome";
 
 const DECISION: Record<AuditRow["decision"], { label: string; className: string }> = {
   allow: { label: "허용", className: "ok" },
@@ -14,7 +15,7 @@ const INITIATOR: Record<string, string> = {
   handoff: "봇 위임",
 };
 
-export function AuditLog({ boot }: { boot: Bootstrap }): JSX.Element {
+export function AuditLog({ boot, onMakeBot }: { boot: Bootstrap; onMakeBot?: () => void }): JSX.Element {
   const [rows, setRows] = useState<AuditRow[]>([]);
   // "what ran while nobody was watching": routines and bot-to-bot handoffs. The server has
   // answered this question since the initiator column was added; nothing on screen asked it.
@@ -79,7 +80,8 @@ export function AuditLog({ boot }: { boot: Bootstrap }): JSX.Element {
           ))}
         </tbody>
       </table>
-      {rows.length === 0 && <p className="muted">{unattendedOnly ? "내가 없을 때 실행된 기록이 없습니다" : "기록 없음"}</p>}
+      {rows.length === 0 && <p className="muted">{unattendedOnly ? "내가 없을 때 실행된 기록이 없습니다" : "아직 기록이 없습니다. 봇이 도구를 한 번 실행하면 누가 시작했는지, 허용·차단 여부와 함께 여기에 쌓입니다."}</p>}
+      {rows.length === 0 && boot.bots.length === 0 && <NeedsBot reason="기록은 봇이 도구를 실행해야 쌓입니다." onMakeBot={onMakeBot} />}
     </div>
   );
 }

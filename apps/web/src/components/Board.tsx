@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { subscribe } from "../ws";
 import type { Bootstrap, Task } from "../types";
+import { NeedsBot } from "./Welcome";
 
 const COLUMNS: { key: Task["status"]; label: string }[] = [
   { key: "backlog", label: "백로그" },
@@ -12,7 +13,7 @@ const COLUMNS: { key: Task["status"]; label: string }[] = [
 const ORDER: Task["status"][] = ["backlog", "doing", "review", "done"];
 
 /** 작업 보드: 봇이 담당자인 칸반. "실행"은 작업을 담당 봇의 큐로 넘기고, 봇이 task.update로 상태를 보고한다. */
-export function Board({ boot, refresh, onOpenChat }: { boot: Bootstrap; refresh: () => void; onOpenChat: (id: string) => void }): JSX.Element {
+export function Board({ boot, refresh, onOpenChat, onMakeBot }: { boot: Bootstrap; refresh: () => void; onOpenChat: (id: string) => void; onMakeBot?: () => void }): JSX.Element {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [title, setTitle] = useState("");
   const [assignee, setAssignee] = useState("");
@@ -70,6 +71,7 @@ export function Board({ boot, refresh, onOpenChat }: { boot: Bootstrap; refresh:
     <div className="page">
       <h2>작업 보드</h2>
       <p className="muted">봇이 담당자입니다. "실행"을 누르면 담당 봇이 작업을 수행하고 진행 상태를 스스로 이 보드에 보고합니다.</p>
+      {boot.bots.length === 0 && <NeedsBot reason="작업은 담당 봇이 있어야 뜁니다." onMakeBot={onMakeBot} />}
 
       <div className="card">
         <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>

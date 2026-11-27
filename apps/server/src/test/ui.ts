@@ -22,7 +22,9 @@ import { startFixtures } from "./fixtures.js";
  * local tool only.
  */
 
-const PORT = 8800 + Math.floor(Math.random() * 90);
+// Asked from the OS, not picked at random: a random pick in a fixed range hit another project's
+// server on this machine once every 90 runs, and the gate then died with "server failed to boot".
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, "..", "..", "dist", "index.js");
@@ -181,16 +183,52 @@ try {
     const h2 = ((await page.locator("main h2").first().innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
     record("the wizard can be skipped straight to the model settings", (await page.locator(".wizard").count()) === 0 && /모델 자격증명/.test(h2), `wizard gone=${(await page.locator(".wizard").count()) === 0} h2="${h2}"`);
 
+    // The page that landed on was a dead end: the next step was a button in another column.
+    const hint = await page.locator(".next-step button", { hasText: "봇 만들기" }).count();
+    await page.locator(".next-step button", { hasText: "봇 만들기" }).click();
+    await sleep(900);
+    const cards = await page.locator(".welcome-card").count();
+    const blankForm = await page.locator(".welcome-blank input").count();
+    record("the settings page, with no bot yet, points to the page that makes one — which offers every template and a blank bot", hint === 1 && cards === 5 && blankForm === 1, `hint=${hint} templates=${cards} blank form=${blankForm}`);
+
+    // the app's own start page for an empty instance, on a visit that skipped the wizard earlier
+    const fresh = await session(browser);
+    await fresh.page.addInitScript(() => localStorage.setItem("openbotWizardDone", "1"));
+    await openApp(fresh.page);
+    const toSettings = await fresh.page.locator(".welcome .link-btn", { hasText: "설정에서 모델 연결하기" }).count();
+    record("with no bot yet, the app opens on the page that makes one (it used to open on the channel form)", (await fresh.page.locator(".welcome").count()) === 1 && toSettings === 1, `welcome page=${await fresh.page.locator(".welcome").count()} link to the model settings=${toSettings}`);
+    // Pages that need a bot used to show their form with nothing to fill it with, and no word
+    // about what to do first (first-run audit on an empty instance).
+    const deadEnds: string[] = [];
+    for (const label of ["+ 채널 만들기", "📋 작업 보드", "⏰ 루틴"]) {
+      if (!(await openSide(fresh.page, label))) { deadEnds.push(`${label}: not in the sidebar`); continue; }
+      const forward = fresh.page.locator(".next-step button", { hasText: "봇 만들기" });
+      if ((await forward.count()) !== 1) { deadEnds.push(`${label}: no way forward`); continue; }
+      await forward.click();
+      await sleep(600);
+      if (!(await fresh.page.locator(".welcome").count())) deadEnds.push(`${label}: the button does not open the bot page`);
+    }
+    record("a page that needs a bot says so and leads to the page that makes one", deadEnds.length === 0, deadEnds.length ? deadEnds.join("; ") : "채널·작업 보드·루틴 → \"봇 만들기 →\" → the bot page");
+    await fresh.ctx.close();
+
+    await page.locator(".welcome-card", { hasText: "개인 비서 봇" }).click();
+    const opened = await waitFor(async () => (await page.locator(".chat-page").count()) === 1, 15_000, "template card opens the conversation");
+    const fromTemplate = ((await api("/api/bootstrap")).body as { bots: { name: string; policy_preset: string | null }[] }).bots.find((b) => b.name === "개인 비서 봇");
+    record("a template card makes the bot, with the template's policy, and opens its conversation", opened && fromTemplate?.policy_preset === "safe", `chat opened=${opened} bot policy=${fromTemplate?.policy_preset ?? "(no bot)"}`);
+
     await page.locator(".side-item.new-bot").click();
     await page.locator(".sidebar input[placeholder='이름']").fill("문지기");
     await page.locator(".sidebar button.btn.primary", { hasText: "만들기" }).click();
-    await page.locator(".chat-page").waitFor({ timeout: 15_000 });
+    // a conversation is already open (the template bot's), so the wait is on this bot's name in it
+    const keeperOpened = await waitFor(async () => /문지기/.test(await title(page)), 15_000, "문지기's conversation opens");
     const chatTitle = await title(page);
     const listed = (await sideLabels(page)).some((l) => l.includes("문지기"));
-    record("\"+ 새 봇\" creates a bot in the sidebar form and opens its conversation", /문지기/.test(chatTitle) && listed, `title="${chatTitle}" listed=${listed}`);
+    record("\"+ 새 봇\" creates a bot in the sidebar form and opens its conversation", keeperOpened && listed, `opened=${keeperOpened} title="${chatTitle}" listed=${listed}`);
 
     // a local tool only: the mock model saves a memory for "기억해"
-    const conv = ((await api("/api/bootstrap")).body as { conversations: { id: string; kind: string; bot_id: string; title: string | null }[] }).conversations.find((c) => c.kind === "dm")!;
+    const now = (await api("/api/bootstrap")).body as { bots: { id: string; name: string }[]; conversations: { id: string; kind: string; bot_id: string; title: string | null }[] };
+    const keeper = now.bots.find((b) => b.name === "문지기")!;
+    const conv = now.conversations.find((c) => c.kind === "dm" && c.bot_id === keeper.id)!;
     const replies = page.locator(".msg.assistant .bubble.md");
     const composer = page.locator("textarea[placeholder^='메시지 입력']").first();
     await composer.fill("기억해: 문지기가 처음 인사했습니다");
@@ -305,23 +343,32 @@ try {
 
   // ------------------------------------------------------------ the app opens where the user left off
   {
+    // nothing remembered yet: the first bot's conversation (it used to be the empty channel form)
     const s = await session(browser);
-    const { page } = s;
-    await openApp(page);
-    const landed = (await page.locator(".chat-page").count()) === 1 && /문지기/.test(await title(page));
-    await openSide(page, "📊 대시보드");
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.locator(".chat-page, main h2").first().waitFor({ timeout: 15_000 });
-    await sleep(600);
-    const back = (await page.locator(".chat-page").count()) === 1 && /문지기/.test(await title(page));
-    record("the app opens in the last conversation, not on an empty page — and returns to it after a reload elsewhere", landed && back, `first open=${landed} after reload on the dashboard=${back}`);
+    await openApp(s.page);
+    const first = (await s.page.locator(".chat-page").count()) === 1 && /개인 비서 봇/.test(await title(s.page));
     await s.ctx.close();
+    // a remembered conversation is opened again — and returned to after the app is reloaded on another page
+    const state = (await api("/api/bootstrap")).body as { bots: { id: string; name: string }[]; conversations: { id: string; kind: string; bot_id: string }[] };
+    const keeperId = state.bots.find((b) => b.name === "문지기")!.id;
+    const remembered = state.conversations.find((c) => c.kind === "dm" && c.bot_id === keeperId)!.id;
+    const t = await session(browser);
+    await t.page.addInitScript((id) => localStorage.setItem("openbotLastChat", id), remembered);
+    await openApp(t.page);
+    const landed = /문지기/.test(await title(t.page));
+    await openSide(t.page, "📊 대시보드");
+    await t.page.reload({ waitUntil: "domcontentloaded" });
+    await t.page.locator(".chat-page, main h2").first().waitFor({ timeout: 15_000 });
+    await sleep(600);
+    const back = (await t.page.locator(".chat-page").count()) === 1 && /문지기/.test(await title(t.page));
+    record("the app opens in the conversation it was last in, else the first bot's — and returns to it after a reload elsewhere", first && landed && back, `nothing remembered → first bot=${first} remembered=${landed} after reload on the dashboard=${back}`);
+    await t.ctx.close();
   }
 
   // ------------------------------------------------------------ task board: "실행" and "대화"
   {
     const boot = (await api("/api/bootstrap")).body as { bots: { id: string; name: string }[] };
-    const bot = boot.bots[0];
+    const bot = boot.bots.find((b) => b.name === "문지기")!;
     const task = await api("/api/tasks", { method: "POST", body: JSON.stringify({ title: "UI 게이트 작업", detail: "보드 버튼 검사", assigneeBotId: bot.id }) });
     const s = await session(browser);
     const { page } = s;

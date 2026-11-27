@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import { api } from "../api";
 import type { Bootstrap } from "../types";
+import { NeedsBot } from "./Welcome";
 
-export function Routines({ boot, refresh }: { boot: Bootstrap; refresh: () => void }): JSX.Element {
+export function Routines({ boot, refresh, onMakeBot }: { boot: Bootstrap; refresh: () => void; onMakeBot?: () => void }): JSX.Element {
   const [botId, setBotId] = useState(boot.bots[0]?.id ?? "");
   const [name, setName] = useState("");
   const [cron, setCron] = useState("0 9 * * *");
@@ -10,6 +11,16 @@ export function Routines({ boot, refresh }: { boot: Bootstrap; refresh: () => vo
   const [mode, setMode] = useState<"act" | "report">("act");
   const [goal, setGoal] = useState("");
 
+  // a routine is a bot's; with no bot there is nobody to give one to
+  if (boot.bots.length === 0) {
+    return (
+      <div className="page">
+        <h2>루틴</h2>
+        <p className="muted">cron 스케줄에 따라 봇이 스스로 대화를 시작합니다. 실패 10회 연속 시 자동 비활성화됩니다.</p>
+        <NeedsBot reason="루틴은 스스로 대화를 시작할 봇이 있어야 만들 수 있습니다." onMakeBot={onMakeBot} />
+      </div>
+    );
+  }
   return (
     <div className="page">
       <h2>루틴</h2>

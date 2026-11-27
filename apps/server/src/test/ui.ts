@@ -388,6 +388,36 @@ try {
     await s.ctx.close();
   }
 
+  // ------------------------------------------------------------ a data file for the bot to work on
+  {
+    // The data analyst and its kin only work on files in the workspace, and until now the only
+    // way to put one there was to place it on the server by hand.
+    const csv = { name: "gate-sales.csv", mimeType: "text/csv", buffer: Buffer.from("month,revenue\nJan,120\n") };
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    await openSide(page, "📁 파일 · 지식");
+    await page.locator(".files-tabs .btn", { hasText: "워크스페이스" }).click();
+    await sleep(800);
+    await page.locator(".files-list input[type=file]").setInputFiles(csv);
+    const listed = await waitFor(async () => (await page.locator(".file-row", { hasText: "gate-sales.csv" }).count()) === 1, 10_000, "uploaded file listed");
+    const forward = await page.locator(".chip", { hasText: "분석시키기" }).count();
+    // the same name again is not replaced without asking
+    await page.locator(".files-list input[type=file]").setInputFiles({ ...csv, buffer: Buffer.from("month,revenue\nFeb,135\n") });
+    const asked = await waitFor(async () => (await page.locator(".files-list [role=alert]").count()) === 1, 10_000, "asks before replacing");
+    await page.locator(".files-list button", { hasText: "덮어쓰기" }).click();
+    const replaced = await waitFor(async () => (await api("/api/files/content?scope=workspace&path=gate-sales.csv")).body.content === "month,revenue\nFeb,135\n", 10_000, "content replaced");
+    await page.locator(".chip", { hasText: "분석시키기" }).first().click();
+    await page.locator(".chat-page").waitFor({ timeout: 10_000 });
+    await sleep(1000);
+    const draft = await page.locator("textarea[placeholder^='메시지 입력']").first().inputValue();
+    record("a data file uploaded on the Files page lands in the workspace, is not replaced without asking, and the page hands over to the bot", listed && forward >= 1 && asked && replaced && /gate-sales\.csv/.test(draft), `listed=${listed} ways to a bot=${forward} asks before replacing=${asked} replaced=${replaced} draft="${draft}"`);
+    // the 409 that does the asking is the browser's own console line, not a fault of the page
+    const faults = s.problems().filter((p) => !/\b409\b/.test(p));
+    record("uploading: no console, page or HTTP errors beyond that expected conflict", faults.length === 0, JSON.stringify(faults.slice(0, 3)));
+    await s.ctx.close();
+  }
+
   // ------------------------------------------------------------ a failed job says why
   {
     // a port nothing listens on, as when the model server is not running

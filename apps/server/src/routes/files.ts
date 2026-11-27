@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { db } from "../db.js";
 import { MEMORY_DIR } from "../config.js";
-import { workspaceFor, ensureWorkspace } from "../computers/index.js";
+import { workspaceFor, ensureWorkspace, defaultTeamComputer } from "../computers/index.js";
 import { safeWorkspacePath } from "../tools/gateway.js";
 import { audit } from "../tools/gateway.js";
 import { listCheckpoints, restoreCheckpoint, deleteCheckpoint } from "../checkpoints.js";
@@ -23,16 +23,12 @@ function resolveScope(scope: string, computerId: string | undefined, botId: stri
   if (scope === "memory") return MEMORY_DIR;
   const computer = computerId
     ? (db.prepare("SELECT * FROM computers WHERE id=?").get(computerId) as unknown as ComputerRow | undefined)
-    : defaultComputer();
+    : defaultTeamComputer();
   if (!computer) throw new Error("computer not found");
   const bot = botId ? (db.prepare("SELECT * FROM bots WHERE id=?").get(botId) as unknown as BotRow | undefined) : undefined;
   return ensureWorkspace(workspaceFor(computer, bot?.id ?? "team"));
 }
 
-function defaultComputer(): ComputerRow | undefined {
-  const existing = db.prepare("SELECT * FROM computers WHERE kind='team' ORDER BY created_at LIMIT 1").get() as unknown as ComputerRow | undefined;
-  return existing ?? (db.prepare("SELECT * FROM computers ORDER BY created_at LIMIT 1").get() as unknown as ComputerRow | undefined);
-}
 
 filesRouter.get("/files", (c) => {
   try {
@@ -87,6 +83,59 @@ filesRouter.put("/files/content", async (c) => {
     await fsp.writeFile(file, content, "utf8");
     audit(null, "fs.write", { via: "files-ui", path: rel }, "allow", `user edit via Files view (${scope})`);
     return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+// ---------------------------------------------------------------- upload (data for the bot to work on)
+
+const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
+/** The name a file is stored under: no directories, nothing hidden, none of the platform's own plumbing. */
+function uploadName(raw: string): string | null {
+  const name = path.basename(String(raw ?? "")).replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!name || name.length > 200 || name.startsWith(".")) return null;
+  return name;
+}
+
+/**
+ * The data analyst and its kin only work on files that are in the workspace, and the only way to
+ * put one there was to place it by hand on the server. Same confinement as the tools
+ * (safeWorkspacePath), a size cap, and nothing overwritten without saying so.
+ */
+filesRouter.post("/files/upload", async (c) => {
+  // read before the body is: a browser always sends the length of a file
+  const tooLarge = `file too large (max ${UPLOAD_MAX_BYTES / 1048576}MB)`;
+  if (Number(c.req.header("content-length") ?? 0) > UPLOAD_MAX_BYTES + 64 * 1024) return c.json({ error: tooLarge }, 413);
+  let form: FormData;
+  try {
+    form = await c.req.formData();
+  } catch {
+    return c.json({ error: "multipart body expected" }, 400);
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) return c.json({ error: "no file" }, 400);
+  if (file.size > UPLOAD_MAX_BYTES) return c.json({ error: tooLarge }, 413);
+  const name = uploadName(file.name);
+  if (!name) return c.json({ error: "unusable file name" }, 400);
+  const field = (key: string): string | undefined => {
+    const value = form.get(key);
+    return typeof value === "string" && value !== "" ? value : undefined;
+  };
+  const scope = field("scope") === "workspace" ? "workspace" : "memory";
+  const dir = field("path") ?? "";
+  try {
+    const root = resolveScope(scope, field("computerId"), field("botId"));
+    const target = safeWorkspacePath(root, dir ? `${dir}/${name}` : name);
+    const stored = path.relative(root, target);
+    if (fs.existsSync(target) && field("overwrite") !== "true") {
+      return c.json({ error: "같은 이름의 파일이 이미 있습니다.", exists: true, path: stored }, 409);
+    }
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, Buffer.from(await file.arrayBuffer()));
+    audit(null, "fs.write", { via: "files-ui", path: stored, bytes: file.size }, "allow", `user upload via Files view (${scope})`);
+    return c.json({ ok: true, name, path: stored, size: file.size }, 201);
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }

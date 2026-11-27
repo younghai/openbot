@@ -179,6 +179,25 @@ export const api = {
     `/api/files/content?scope=${scope}&path=${encodeURIComponent(path)}${computerId ? `&computerId=${computerId}` : ""}${botId ? `&botId=${botId}` : ""}${authToken() ? `&token=${encodeURIComponent(authToken())}` : ""}`,
   saveFile: (body: { scope: "memory" | "workspace"; path: string; content: string; computerId?: string; botId?: string }) =>
     req<{ ok: boolean }>("/files/content", { method: "PUT", body: JSON.stringify(body) }),
+  /** Not through req(): the status is part of the answer (409 = a file of that name is already there). */
+  uploadFile: async (file: File, opts: { scope: "memory" | "workspace"; computerId?: string; botId?: string; path?: string; overwrite?: boolean }) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    form.append("scope", opts.scope);
+    if (opts.computerId) form.append("computerId", opts.computerId);
+    if (opts.botId) form.append("botId", opts.botId);
+    if (opts.path) form.append("path", opts.path);
+    if (opts.overwrite) form.append("overwrite", "true");
+    const res = await fetch("/api/files/upload", { method: "POST", body: form, headers: authHeaders() });
+    const text = await res.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      /* keep raw */
+    }
+    return { status: res.status, body: body as { ok?: boolean; error?: string; exists?: boolean; name?: string; path?: string; size?: number } };
+  },
   checkpoints: () => req<Checkpoint[]>("/checkpoints"),
   restoreCheckpoint: (id: string) => req<{ ok: boolean; error?: string }>(`/checkpoints/${id}/restore`, { method: "POST" }),
   deleteCheckpoint: (id: string) => req<{ ok: boolean }>(`/checkpoints/${id}`, { method: "DELETE" }),

@@ -427,6 +427,10 @@ code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; font-si
 .template-card:disabled { opacity: 0.5; cursor: wait; transform: none; }
 .template-card .badge { align-self: center; }
 
+/* the scope tabs stay on one line; the selects take what is left */
+.files-tabs .btn { flex: none; white-space: nowrap; }
+.files-tabs select { flex: 1 1 220px; min-width: 0; width: auto; }
+
 /* first screen of an instance with no bot yet */
 .welcome { max-width: 1040px; }
 .welcome-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 16px 0; }

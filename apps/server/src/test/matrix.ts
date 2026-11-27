@@ -1401,6 +1401,35 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `duplicate=${dup.status} model kept=${copy?.provider_id === p.body.id} computer kept=${copy?.computer_id === teamComputerId}`);
 }
 
+// 46. a data file goes into the workspace over HTTP — the data analyst's files had to be placed by hand
+{
+  const put = async (name: string, content: string, extra: Record<string, string> = {}) => {
+    const form = new FormData();
+    form.append("file", new Blob([content]), name);
+    form.append("scope", "workspace");
+    for (const [k, v] of Object.entries(extra)) form.append(k, v);
+    const res = await fetch(`${BASE}/api/files/upload`, { method: "POST", body: form });
+    return { status: res.status, body: await res.json().catch(() => ({})) as { ok?: boolean; exists?: boolean; path?: string } };
+  };
+  const csv = "month,revenue\nJan,120\n";
+  const first = await put("matrix-sales.csv", csv);
+  const listed = ((await api("/api/files?scope=workspace")).body as { entries: { name: string }[] }).entries.some((e) => e.name === "matrix-sales.csv");
+  const content = (await api("/api/files/content?scope=workspace&path=matrix-sales.csv")).body.content as string;
+  const again = await put("matrix-sales.csv", csv);
+  const replaced = await put("matrix-sales.csv", `${csv}Feb,135\n`, { overwrite: "true" });
+  const after = (await api("/api/files/content?scope=workspace&path=matrix-sales.csv")).body.content as string;
+  const traversal = await put("../../escape.csv", "x");
+  const hidden = await put(".openbot_runner.py", "x");
+  const big = new FormData();
+  big.append("file", new Blob([new Uint8Array(26 * 1024 * 1024)]), "big.bin");
+  big.append("scope", "workspace");
+  const oversize = await fetch(`${BASE}/api/files/upload`, { method: "POST", body: big });
+  record("a data file goes into the workspace over HTTP, and nothing else does",
+    first.status === 201 && listed && content === csv && again.status === 409 && again.body.exists === true && replaced.status === 201 && after === `${csv}Feb,135\n`
+      && traversal.body.path === "escape.csv" && hidden.status === 400 && oversize.status === 413,
+    `upload=${first.status} listed=${listed} same name again=${again.status} overwrite=${replaced.status} "../../x" stored as="${traversal.body.path}" hidden name=${hidden.status} 26MB=${oversize.status}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

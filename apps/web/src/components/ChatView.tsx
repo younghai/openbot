@@ -87,11 +87,14 @@ function automationOf(m: Message): Automation | null {
 
 export function ChatView({
   conversationId,
+  draft,
   boot,
   refresh,
   onOpenSettings,
 }: {
   conversationId: string;
+  /** a question written elsewhere (the Files page after an upload), put in the box for the person to send or change */
+  draft?: string;
   boot: Bootstrap;
   refresh: () => void;
   onOpenSettings?: () => void;
@@ -102,7 +105,7 @@ export function ChatView({
   const botsInConv = conv?.kind === "channel" ? boot.bots.filter((b) => members.includes(b.id)) : bot ? [bot] : [];
 
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(draft ?? "");
   const [liveDelta, setLiveDelta] = useState("");
   const [liveTools, setLiveTools] = useState<LiveTool[]>([]);
   const [activeJob, setActiveJob] = useState<Job | null>(null);

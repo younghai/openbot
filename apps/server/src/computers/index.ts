@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { ComputerRow } from "../db.js";
+import { db, uid, now, type ComputerRow } from "../db.js";
 import { COMPUTERS_DIR } from "../config.js";
 import { localProvider } from "./local.js";
 import { dockerProvider } from "./docker.js";
@@ -36,6 +36,19 @@ export const providers: Record<string, ComputerProvider> = {
   createos: remoteExecProvider("createos", "CREATEOS_API_KEY"),
   boat: remoteExecProvider("boat", "BOAT_API_KEY"),
 };
+
+/**
+ * The computer every bot shares unless it was given another, created the first time something
+ * needs it. It used to be created by the agent loop alone, so the Files page — which resolves the
+ * same default — failed with "computer not found" on an instance whose bot had not run yet.
+ */
+export function defaultTeamComputer(): ComputerRow {
+  const existing = db.prepare("SELECT * FROM computers WHERE name='Team Computer' AND kind='team'").get() as unknown as ComputerRow | undefined;
+  if (existing) return existing;
+  const id = uid();
+  db.prepare("INSERT INTO computers (id, name, kind, provider, config, created_at) VALUES (?,?,?,?,?,?)").run(id, "Team Computer", "team", "local", "{}", now());
+  return db.prepare("SELECT * FROM computers WHERE id=?").get(id) as unknown as ComputerRow;
+}
 
 /** Resolve the local workspace directory backing a computer's files. */
 export function workspaceFor(computer: ComputerRow, botId?: string | null): string {

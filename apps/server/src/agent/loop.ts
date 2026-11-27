@@ -2,6 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { db, uid, now, type BotRow, type ComputerRow, type ProviderRow } from "../db.js";
 import { MEDIA_DIR } from "../config.js";
+import { defaultTeamComputer } from "../computers/index.js";
 import { providerForRow, textContent, type LlmMessage, type ContentPart, type ToolDef } from "./providers.js";
 import { toolSpecsFor, executeTool, type ToolContext } from "../tools/gateway.js";
 import "../tools/core.js"; // registers core tools
@@ -64,16 +65,6 @@ export function getComputerForBot(bot: BotRow): ComputerRow {
     if (row) return row;
   }
   return defaultTeamComputer();
-}
-
-function defaultTeamComputer(): ComputerRow {
-  const existing = db.prepare("SELECT * FROM computers WHERE name='Team Computer' AND kind='team'").get() as unknown as ComputerRow | undefined;
-  if (existing) return existing;
-  const id = uid();
-  db.prepare("INSERT INTO computers (id, name, kind, provider, config, created_at) VALUES (?,?,?,?,?,?)").run(
-    id, "Team Computer", "team", "local", "{}", now()
-  );
-  return db.prepare("SELECT * FROM computers WHERE id=?").get(id) as unknown as ComputerRow;
 }
 
 export function getProviderForBot(bot: BotRow): ProviderRow | undefined {

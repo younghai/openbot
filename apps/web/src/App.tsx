@@ -19,7 +19,7 @@ import { Welcome } from "./components/Welcome";
 import { prefetchOpenUI } from "./components/Markdown";
 
 export type Page =
-  | { kind: "chat"; conversationId: string }
+  | { kind: "chat"; conversationId: string; draft?: string }
   | { kind: "welcome" }
   | { kind: "channels" }
   | { kind: "board" }
@@ -369,14 +369,14 @@ export function App(): JSX.Element {
 
       <ErrorToast />
       <main className="main">
-        {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} boot={boot} refresh={refresh} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
+        {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} draft={page.draft} boot={boot} refresh={refresh} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
         {page.kind === "channels" && <Channels boot={boot} refresh={refresh} onOpen={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "board" && <Board boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "welcome" && (
           <Welcome boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />
         )}
         {page.kind === "dashboard" && <Dashboard />}
-        {page.kind === "files" && <Files boot={boot} />}
+        {page.kind === "files" && <Files boot={boot} onAskBot={(botId, draft) => { const dm = boot.conversations.find((c) => c.kind === "dm" && c.bot_id === botId); if (dm) setPage({ kind: "chat", conversationId: dm.id, draft }); }} />}
         {page.kind === "inbox" && <Inbox boot={boot} />}
         {page.kind === "computers" && <Computers boot={boot} refresh={refresh} />}
         {page.kind === "routines" && <Routines boot={boot} refresh={refresh} onMakeBot={() => setPage({ kind: "welcome" })} />}

@@ -18,7 +18,8 @@ pnpm --filter @openbot/server test:unit
 # the artifact `pnpm start` runs. OPENBOT_TEST_FROM_SOURCE=1 runs the sources through tsx instead.
 pnpm --filter @openbot/server test
 
-# Type checks
+# Type checks — the server's sources and its test sources (src/test is excluded from the
+# build config and covered by tsconfig.test.json)
 pnpm typecheck
 
 # Build web (fails if the first screen's JavaScript goes over its size budget)

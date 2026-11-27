@@ -124,7 +124,7 @@ async function messagesOf(convId: string): Promise<any[]> {
   return r.body as any[];
 }
 
-async function send(convId: string, content: string): Promise<{ jobId: string; status: "done" | "error" | "timeout" }> {
+async function send(convId: string, content: string): Promise<{ jobId: string; status: JobOutcome }> {
   const r = await api(`/api/conversations/${convId}/messages`, { method: "POST", body: JSON.stringify({ content }) });
   const jobId = r.body.jobId;
   const status = await waitJobDone(jobId);
@@ -398,7 +398,7 @@ let workerId = "";
   const sttForm = new FormData();
   sttForm.append("file", new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }), "a.webm");
   const stt = await fetch(`${BASE}/api/voice/stt`, { method: "POST", body: sttForm });
-  const sttBody = await stt.json().catch(() => ({}));
+  const sttBody = (await stt.json().catch(() => ({}))) as { error?: string; hint?: string };
   record("voice no-key: tts fallback + stt hint", tts.status === 400 && tts.body.fallback === "browser" && stt.status === 400 && /dictation|OPENAI/i.test(sttBody.error ?? sttBody.hint ?? ""), `tts=${tts.status}/${tts.body.fallback} stt=${stt.status}`);
 }
 
@@ -473,7 +473,7 @@ let fixProviderId = "";
 // 17c. tool source catalog lists the presets (http keyless + stdio officials)
 {
   const r = await api("/api/tool-catalog");
-  const entries = r.body as { id: string; transport: string }[];
+  const entries = r.body as { id: string; transport: string; command?: string }[];
   const ids = entries.map((e) => e.id);
   const hasHttp = entries.some((e) => e.id === "context7" && e.transport === "http");
   const hasStdio = entries.some((e) => e.id === "mcp-filesystem" && e.transport === "stdio" && e.command === "npx");
@@ -916,7 +916,7 @@ let fixProviderId = "";
   const up = await waitFor(async () => {
     try { return (await fetch(`${base2}/api/health`)).ok; } catch { return false; }
   }, 20_000, "auth server up");
-  const healthOpen = await (await fetch(`${base2}/api/health`)).json();
+  const healthOpen = (await (await fetch(`${base2}/api/health`)).json()) as { ok?: boolean };
   const noToken = await fetch(`${base2}/api/bootstrap`);
   const badToken = await fetch(`${base2}/api/bootstrap`, { headers: { authorization: "Bearer wrong" } });
   const goodToken = await fetch(`${base2}/api/bootstrap`, { headers: { authorization: `Bearer ${AUTH}` } });
@@ -944,7 +944,7 @@ let fixProviderId = "";
 {
   let hasEmbedModel = false;
   try {
-    const tags = await (await fetch("http://localhost:11434/api/tags", { signal: AbortSignal.timeout(3000) })).json();
+    const tags = (await (await fetch("http://localhost:11434/api/tags", { signal: AbortSignal.timeout(3000) })).json()) as { models?: { name: string }[] };
     hasEmbedModel = (tags.models ?? []).some((m: { name: string }) => m.name.startsWith("bge-m3"));
   } catch { /* ollama absent */ }
   if (!hasEmbedModel) {

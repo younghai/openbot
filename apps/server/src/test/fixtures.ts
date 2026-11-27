@@ -22,7 +22,17 @@ export interface FixtureCalls {
   imageRefused: number;
 }
 
-export function startFixtures(): Promise<{ server: http.Server; port: number; calls: FixtureCalls; stdioScript: string }> {
+/** What the fixture host exposes: its port, what it was asked, and the queue it hands to Telegram polling. */
+export interface Fixture {
+  server: http.Server;
+  port: number;
+  calls: FixtureCalls;
+  stdioScript: string;
+  tgQueue: Record<string, unknown>[];
+  tgSent: Record<string, unknown>[];
+}
+
+export function startFixtures(): Promise<Fixture> {
   const calls: FixtureCalls = { chat: [], mcp: [], pets: 0, tgSent: [], imageRefused: 0 };
   let overflowFired = false;
   const tgQueue: Record<string, unknown>[] = [];
@@ -53,7 +63,7 @@ export function startFixtures(): Promise<{ server: http.Server; port: number; ca
         if (lastTool && reversed.findIndex((m) => m.role === "tool") < reversed.findIndex((m) => m.role === "user")) {
           return json(res, 200, {
             id: "chatcmpl-fixture", model: "fixture-1",
-            choices: [{ index: 0, message: { role: "assistant", content: `fixture-tool-done: ${(lastTool.content ?? "").slice(0, 120)}` } }],
+            choices: [{ index: 0, message: { role: "assistant", content: `fixture-tool-done: ${String(lastTool.content ?? "").slice(0, 120)}` } }],
             usage: { prompt_tokens: 10, completion_tokens: 5 },
           });
         }

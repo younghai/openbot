@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { registerTool, retryHint } from "./gateway.js";
+import { COMMON_PACKAGES, describeEnv, pythonHint, type PythonEnv } from "./pythonHints.js";
 import { ensureWorkspace, workspaceFor } from "../computers/index.js";
 import { ensureProfile } from "../computers/local.js";
 
@@ -73,6 +74,19 @@ function pythonBin(): string {
     return "python3";
   }
 }
+
+/** Ask the interpreter the sessions will use what it has: ~15 ms, once. The description is written
+ *  from it, so a model knows before its first call whether pandas is an option here. */
+function probeEnv(): PythonEnv {
+  const probe = "import importlib.util as u, sys; print(sys.version.split()[0]); print(','.join(m for m in " + JSON.stringify(COMMON_PACKAGES) + " if u.find_spec(m)))";
+  try {
+    const [version = "", packages = ""] = execFileSync(pythonBin(), ["-c", probe], { encoding: "utf8", timeout: 3000 }).trim().split("\n");
+    return { version: version || null, packages: packages.split(",").filter(Boolean) };
+  } catch {
+    return { version: null, packages: null };
+  }
+}
+const ENV = probeEnv();
 
 function stripPrompts(s: string): string {
   // REPL 프롬프트(>>> ...)가 stderr에 섞여 들어온다 — 라인 시작 토큰만 제거
@@ -160,7 +174,8 @@ registerTool({
   description:
     "Python 인터프리터에서 코드를 실행합니다. 같은 봇의 세션에서는 변수·함수·import가 호출 사이에 유지됩니다(대화형 노트북처럼). " +
     "코드의 마지막 표현식 값은 자동으로 출력됩니다(예: `total, avg` 한 줄이면 두 값이 출력됨). " +
-    "데이터 분석·계산·텍스트 처리에 사용하고, 결과 차트·표는 ui.render로 시각화하세요. 워크스페이스 파일을 읽고 쓸 수 있습니다.",
+    "데이터 분석·계산·텍스트 처리에 사용하고, 결과 차트·표는 ui.render로 시각화하세요. 워크스페이스 파일을 읽고 쓸 수 있습니다. " +
+    describeEnv(ENV),
   parameters: {
     type: "object",
     properties: {
@@ -210,7 +225,11 @@ registerTool({
         ? { timedOut: true, hint: retryHint("TIMEOUT", "unsafe", "세션이 종료되었습니다 — 무한루프 의심, 반복 범위를 줄이세요") }
         : {}),
       ...(errored && !result.timedOut
-        ? { hint: "Python 오류가 stderr에 있습니다. traceback을 읽고 수정한 코드로 다시 실행하세요. 세션 상태는 유지됩니다." }
+        ? {
+            hint:
+              pythonHint(code, stderr, ENV) ??
+              "Python 오류가 stderr에 있습니다. traceback을 읽고 수정한 코드로 다시 실행하세요. 세션 상태는 유지됩니다.",
+          }
         : {}),
       preview: (stdout || stderr || "(no output)").slice(0, 2000),
     };

@@ -94,6 +94,16 @@ export function startFixtures(): Promise<Fixture> {
           }
           return respond({ role: "assistant", content: "fixture-recovered: 오버플로 복구 성공" });
         }
+        if (text.includes("runaway test")) {
+          // a model that has lost its way: an inline image, then the same block over and over
+          // (the block is the one qwen2.5:14b repeated for 4,389 frames — see agent/repetition.ts)
+          const block = "NjQuMCw2MC4wIEwxNjQuMCwxNi4wIEwxNjQuMCw2MC4wIEwxNjQuMCw4MC4wIEwx";
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          for (let i = 0; i < 600 && !res.destroyed; i++) {
+            res.write(`data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", model: "fixture-1", choices: [{ index: 0, delta: { content: i === 0 ? "![차트](data:image/svg+xml;base64,AAAA" : block }, finish_reason: null }] })}\n\n`);
+          }
+          return res.end("data: [DONE]\n\n");
+        }
         if (text.includes("injection test")) {
           return respond({
             role: "assistant",

@@ -1656,6 +1656,99 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `hello=${hello} accepted=${accepted} job=${outcome} message kept=${said} unknown conversation → chat.error=${refused}`);
 }
 
+// 53. a run that never settles ended with an empty message: the transcript just stopped
+{
+  const b = await newBot("LoopBot", "🔁");
+  const sent = await api(`/api/conversations/${b.body.conversationId}/messages`, { method: "POST", body: JSON.stringify({ content: "loopforever" }) });
+  const outcome = await waitJobDone(sent.body.jobId, 60_000);
+  const msgs = await messagesOf(b.body.conversationId);
+  const last = msgs.filter((m) => m.role === "assistant").at(-1);
+  const calls = msgs.filter((m) => m.role === "tool").length;
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("a run that keeps calling tools is stopped at the limit with an explanation the person can read",
+    outcome === "done" && calls === 12 && Boolean(last?.content.includes("멈췄습니다")),
+    `job=${outcome} tool calls=${calls} last message=${JSON.stringify(last?.content.slice(0, 48))}`);
+}
+
+// 54. a failed call was answered with what the call would have returned, and that answer was kept
+{
+  const b = await newBot("NudgeBot", "🪃");
+  const sent = await api(`/api/conversations/${b.body.conversationId}/messages`, { method: "POST", body: JSON.stringify({ content: "failthen" }) });
+  const outcome = await waitJobDone(sent.body.jobId, 60_000);
+  const msgs = await messagesOf(b.body.conversationId);
+  const answers = msgs.filter((m) => m.role === "assistant" && m.content.trim());
+  const failed = msgs.some((m) => m.role === "tool" && m.tool_name === "search.web" && m.meta?.includes('"ok":false'));
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("an answer that follows a failed call is asked for again: only the second one is kept, and the failed call is on record",
+    outcome === "done" && answers.length === 1 && answers[0].content.startsWith("[nudged]") && failed,
+    `job=${outcome} answers kept=${answers.length} first=${JSON.stringify(answers[0]?.content.slice(0, 30))} failed call on record=${failed}`);
+
+  const plain = await newBot("PlainBot", "✅");
+  const s2 = await api(`/api/conversations/${plain.body.conversationId}/messages`, { method: "POST", body: JSON.stringify({ content: "mcp" }) });
+  await waitJobDone(s2.body.jobId, 60_000);
+  const kept = (await messagesOf(plain.body.conversationId)).filter((m) => m.role === "assistant" && m.content.trim());
+  await api(`/api/bots/${plain.body.id}`, { method: "DELETE" });
+  record("an answer after a call that ran well is kept as it is, without being asked for again",
+    kept.length === 1 && !kept[0].content.includes("[nudged]"),
+    `answers kept=${kept.length} first=${JSON.stringify(kept[0]?.content.slice(0, 40))}`);
+}
+
+// 55. asked to look something up, the model answered from memory with a source of its own
+{
+  const b = await newBot("LookupBot", "🔎");
+  const sent = await say(b.body.conversationId, "skipsearch 검색해줘: model context protocol의 출처를 알려줘");
+  const outcome = await waitJobDone(sent.body.jobId, 60_000);
+  const msgs = await messagesOf(b.body.conversationId);
+  const answers = msgs.filter((m) => m.role === "assistant" && m.content.trim());
+  const searched = msgs.some((m) => m.role === "tool" && m.tool_name === "search.web");
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("an answer to a request to look something up that looked nothing up is asked for again: the search is run, only the second answer is kept",
+    outcome === "done" && searched && answers.length === 1 && answers[0].content.includes("[nudged]"),
+    `job=${outcome} searched=${searched} answers kept=${answers.length} first=${JSON.stringify(answers[0]?.content.slice(0, 40))}`);
+}
+
+// 57. asked to look something up, the model would not call the search even when that was all it could do
+{
+  const b = await newBot("RunItBot", "🔎");
+  const sent = await say(b.body.conversationId, "nosearch 검색해줘: model context protocol");
+  const outcome = await waitJobDone(sent.body.jobId, 60_000);
+  const msgs = await messagesOf(b.body.conversationId);
+  const answers = msgs.filter((m) => m.role === "assistant" && m.content.trim());
+  const search = msgs.find((m) => m.role === "tool" && m.tool_name === "search.web");
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("a lookup the model will not run is run for it: the search is on record as a call, and the answer comes after it",
+    outcome === "done" && Boolean(search) && answers.length === 1,
+    `job=${outcome} search call kept=${Boolean(search)} answers kept=${answers.length} query=${JSON.stringify(String(search?.tool_args ?? "").slice(0, 60))}`);
+}
+
+// 58. a model that repeated itself was given three minutes before the call was given up
+{
+  const t0 = Date.now();
+  const s = await send(fixProviderBotConv, "runaway test");
+  const ms = Date.now() - t0;
+  // listed newest first
+  const job = ((await api("/api/queue")).body as { conversation_id: string; result: string | null }[]).find((j) => j.conversation_id === fixProviderBotConv);
+  const kept = (await messagesOf(fixProviderBotConv)).filter((m) => m.role === "assistant" && m.content.includes("base64"));
+  record("a response that repeats itself is cut off at once, and the turn ends with the reason",
+    s.status === "error" && ms < 20_000 && /반복 출력/.test(String(job?.result ?? "")) && kept.length === 0,
+    `job=${s.status} after ${ms}ms; reason=${JSON.stringify(String(job?.result ?? "").slice(0, 50))}; any of it kept=${kept.length}`);
+}
+
+// 56. a model response with neither text nor a tool call was stored as an empty answer
+{
+  const b = await newBot("BlankBot", "⬜");
+  const once = await say(b.body.conversationId, "blankonce 안녕");
+  await waitJobDone(once.body.jobId, 60_000);
+  const first = (await messagesOf(b.body.conversationId)).filter((m) => m.role === "assistant" && m.content.trim());
+  const twice = await say(b.body.conversationId, "blanktwice 안녕");
+  await waitJobDone(twice.body.jobId, 60_000);
+  const all = (await messagesOf(b.body.conversationId)).filter((m) => m.role === "assistant");
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("a model response with neither text nor a tool call is asked for again, and then said plainly",
+    first.length === 1 && !first[0].content.includes("아무 내용 없이") && all.filter((m) => m.content.includes("아무 내용 없이 응답했습니다")).length === 1 && all.every((m) => m.content.trim()),
+    `after one blank: ${JSON.stringify(first[0]?.content.slice(0, 30))} | empty answers stored=${all.filter((m) => !m.content.trim()).length} | said plainly=${all.filter((m) => m.content.includes("아무 내용 없이")).length}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

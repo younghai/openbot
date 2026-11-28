@@ -1,5 +1,6 @@
 import type { ProviderRow } from "../db.js";
 import { tryDecrypt } from "../crypto.js";
+import { repeating } from "./repetition.js";
 
 export type ContentPart =
   | { type: "text"; text: string }
@@ -43,6 +44,10 @@ export interface ChatRequest {
   messages: LlmMessage[];
   tools: ToolDef[];
   temperature?: number;
+  /** The model has to call a tool. Sent with only the tools it may call: a small local model that
+   *  would not search when asked to, and would not when told to, did when the search tool was the
+   *  only one offered and required (measured on Ollama: 2 of 2, against 0 of 5 without). */
+  toolChoice?: "required";
   onDelta?: (text: string) => void;
   /** thinking-model support: called with the accumulated reasoning character count */
   onThinking?: (chars: number) => void;
@@ -77,19 +82,30 @@ class OpenAICompatProvider implements ModelProvider {
       messages: req.messages.map(toOpenAiMessage),
       temperature: req.temperature ?? 0.4,
       stream: true,
+      // without this an OpenAI-compatible server names no cost in a stream: every call of a local
+      // model came back with usage {} and the monthly figure stayed at 0 (measured against Ollama)
+      stream_options: { include_usage: true },
     };
     if (tools.length > 0) body.tools = tools;
+    if (req.toolChoice && tools.length > 0) body.tool_choice = req.toolChoice;
 
-    const res = await fetch(`${base}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "text/event-stream, application/json",
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify(body),
-      signal: withAbort(180_000, req.signal),
-    });
+    const send = () =>
+      fetch(`${base}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "text/event-stream, application/json",
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: withAbort(180_000, req.signal),
+      });
+    let res = await send();
+    if (!res.ok && body.tool_choice !== undefined && res.status === 400) {
+      // this server does not know tool_choice: the same request without it
+      delete body.tool_choice;
+      res = await send();
+    }
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       throw new Error(`model provider HTTP ${res.status}: ${text.slice(0, 400)}`);
@@ -154,6 +170,10 @@ async function readChatStream(
   let reasoningChars = 0;
   let lastThinkingEmit = 0;
   const toolAcc = new Map<number, ToolCallAcc>();
+  // A model that has lost its way goes on repeating itself (see repetition.ts). The call is cut
+  // off here, about 25 seconds in, rather than at its time limit three minutes later.
+  let checkedAt = 0;
+  let lostItsWay: Error | null = null;
 
   const handleEvent = (obj: Record<string, unknown>): void => {
     if (typeof obj.model === "string" && obj.model) model = obj.model;
@@ -182,6 +202,11 @@ async function readChatStream(
       if (tc.function?.arguments) acc.argsText += tc.function.arguments;
       toolAcc.set(idx, acc);
     }
+    // looked at every 200 characters, not every frame
+    if (!lostItsWay && content.length - checkedAt >= 200) {
+      checkedAt = content.length;
+      if (repeating(content)) lostItsWay = new Error("모델이 같은 글자를 반복 출력해서 이 응답을 끊었습니다. 다시 보내 주세요.");
+    }
   };
 
   try {
@@ -201,6 +226,7 @@ async function readChatStream(
         } catch {
           // keep scanning on non-JSON keepalives
         }
+        if (lostItsWay) throw lostItsWay;
       }
     }
   } finally {
@@ -268,6 +294,7 @@ class AnthropicProvider implements ModelProvider {
     };
     if (req.tools.length > 0) {
       body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+      if (req.toolChoice === "required") body.tool_choice = { type: "any" };
     }
     const res = await fetch(`${base}/messages`, {
       method: "POST",
@@ -323,6 +350,8 @@ function toAnthropicMessage(m: LlmMessage): Record<string, unknown> {
 
 // ---------------------------------------------------------------- mock (no key needed; proves the full loop)
 
+const blanked = new Set<string>();
+
 class MockProvider implements ModelProvider {
   async chat(req: ChatRequest): Promise<ProviderResult> {
     const textOf = (m: { content: string | ContentPart[] | null } | undefined): string => {
@@ -334,6 +363,16 @@ class MockProvider implements ModelProvider {
     const lastUser = [...req.messages].reverse().find((m) => m.role === "user");
     const lastTool = [...req.messages].reverse().find((m) => m.role === "tool");
     const lastAssistant = [...req.messages].reverse().find((m) => m.role === "assistant");
+    // the loop asked again — after a failed call, or after an answer to a lookup that looked nothing
+    // up: the answer that follows is a different one
+    const told = req.messages.some((m) => m.role === "system" && /A tool call in this turn failed|asked for this to be looked up/.test(textContent(m.content)));
+    const toldLookup = req.messages.some((m) => m.role === "system" && /asked for this to be looked up/.test(textContent(m.content)));
+
+    // never settles: asks for one more tool call every turn, so the agent loop's limit is what stops it
+    if (/loopforever/.test(textOf(lastUser))) {
+      const call: ToolCall = { id: `mock_loop_${req.messages.length}`, name: "skills.list", args: {} };
+      return { message: { role: "assistant", content: "다시 시도합니다.", tool_calls: [call] }, model: "mock-1" };
+    }
 
     // second round after a tool result: report and finish
     if (lastTool && lastAssistant?.tool_calls) {
@@ -349,12 +388,17 @@ class MockProvider implements ModelProvider {
       } catch {
         /* keep raw slice */
       }
-      const text = `[mock] 도구 ${toolNames} 실행 완료\n${digest}\n\n이어서 도움이 필요하면 말씀해 주세요.`;
+      const text = `${told ? "[nudged] " : ""}[mock] 도구 ${toolNames} 실행 완료\n${digest}\n\n이어서 도움이 필요하면 말씀해 주세요.`;
       await streamOut(text, req.onDelta, req.signal);
       return { message: { role: "assistant", content: text }, model: "mock-1" };
     }
 
     const text = textOf(lastUser).toLowerCase();
+    // "blankonce" / "blanktwice": nothing said and nothing called, once or every time
+    if (/blankonce|blanktwice/.test(text) && (/blanktwice/.test(text) || !blanked.has(text))) {
+      blanked.add(text);
+      return { message: { role: "assistant", content: "" }, model: "mock-1" };
+    }
     const calls: ToolCall[] = [];
     const push = (name: string, args: Record<string, unknown>) =>
       calls.push({ id: `mock_${name}_${calls.length}`, name, args });
@@ -384,6 +428,10 @@ class MockProvider implements ModelProvider {
     } else if (/routinecreate/.test(text)) {
       push("routine.create", { cron: "0 9 * * 1-5", prompt: "profilepage 아침 브리핑", name: "아침 브리핑", trigger_key: "matrixtrig" });
     }
+    if (/failthen/.test(text)) {
+      // fails on its own argument, and the next answer reads as if it had run
+      push("search.web", { query: "" });
+    }
     if (/pycode/.test(text)) {
       push("python.exec", { code: 'x = 21\nprint("hello", x * 2)' });
     } else if (/pykeep/.test(text)) {
@@ -407,7 +455,9 @@ class MockProvider implements ModelProvider {
     if (/\bmcp\b|\bopenapi\b|\bapi\b.*tool/.test(text)) {
       push("skills.list", {});
     }
-    if (/검색|\bsearch\b/.test(text)) {
+    // "skipsearch": answers a lookup request from nowhere, until the loop asks again
+    // "nosearch": never calls the search itself, however it is asked
+    if (/검색|\bsearch\b/.test(text) && !(/skipsearch/.test(text) && !toldLookup) && !/nosearch/.test(text)) {
       push("search.web", { query: textOf(lastUser).slice(0, 80) });
     }
     if (/pubmed|medical|biomedical/.test(text)) {

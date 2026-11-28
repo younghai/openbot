@@ -5,8 +5,16 @@ import { addSender, removeSender } from "./events.js";
 import { enqueueFromHttp } from "./chat.js";
 import { db } from "./db.js";
 import { wsTokenOk } from "./auth.js";
+import { originAllowed } from "./origin.js";
 
 export function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+  // A browser page on another site can open this socket — there is no same-origin rule for
+  // WebSocket — and would then read every event and send chat messages (measured; see origin.ts).
+  if (!originAllowed({ origin: req.headers.origin, host: req.headers.host, fetchSite: req.headers["sec-fetch-site"] })) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   if (req.url === undefined || !req.url.startsWith("/ws") || !wsTokenOk(req.url)) {
     socket.destroy();
     return;

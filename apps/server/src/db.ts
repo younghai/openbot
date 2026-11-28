@@ -268,9 +268,9 @@ try { db.exec("ALTER TABLE channel_members ADD COLUMN role TEXT NOT NULL DEFAULT
 try { db.exec("ALTER TABLE routines ADD COLUMN mode TEXT NOT NULL DEFAULT 'act'"); } catch { }
 try { db.exec("ALTER TABLE routines ADD COLUMN goal TEXT"); } catch { }
 try { db.exec("ALTER TABLE routines ADD COLUMN trigger_key TEXT"); } catch { }
+try { db.exec("ALTER TABLE routines ADD COLUMN enabled2 INTEGER"); } catch { }
 try { db.exec("ALTER TABLE audit_log ADD COLUMN initiator TEXT NOT NULL DEFAULT 'person'"); } catch { }
 try { db.exec("ALTER TABLE queue_jobs ADD COLUMN routine_id TEXT"); } catch { }
-try { db.exec("ALTER TABLE routines ADD COLUMN enabled2 INTEGER"); } catch { }
 CREATE_TABLE_IF_NOT_EXISTS_usage_caps: {
   db.exec(`CREATE TABLE IF NOT EXISTS usage_caps (
     bot_id TEXT PRIMARY KEY,

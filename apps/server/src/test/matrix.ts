@@ -1587,6 +1587,51 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `export=${exported.status} | preview: ${shown?.emoji} ${shown?.name}, persona intact=${shown?.persona === persona}, channel ${shownChannel?.responderMode}, routine ${shownRoutine?.mode}/${shownRoutine?.goal} | imported=${imported.status}, bots named 왕복봇=${copies.length}, channels=${copyChannels.length}, routines named 왕복 루틴=${copyRoutines.length} (none with the ⏰ marker=${marked === 0}), copy ${copy?.emoji} "${copy?.name}" persona intact=${copy?.persona === persona}, channel ${copyChannel?.responder_mode}, routine ${copyRoutine?.mode}/${copyRoutine?.goal} | a key in a persona is redacted=${/REDACTED/.test(again)}`);
 }
 
+// 51. a page on another site cannot talk to this server — REST or socket
+{
+  const evil = "https://evil.example";
+  const own = `http://127.0.0.1:${PORT}`;
+  const count = async () => ((await api("/api/bootstrap")).body as { bots: unknown[] }).bots.length;
+  const before = await count();
+  // what a browser page on another site can send without any preflight
+  const cross = await fetch(`${BASE}/api/bots`, { method: "POST", headers: { "content-type": "text/plain", origin: evil }, body: JSON.stringify({ name: "침입봇" }) });
+  const opaque = await fetch(`${BASE}/api/bots`, { method: "POST", headers: { "content-type": "text/plain", origin: "null" }, body: JSON.stringify({ name: "투명출처봇" }) });
+  const crossGet = await fetch(`${BASE}/api/bot-templates`, { headers: { origin: evil } });
+  const afterAttacks = await count();
+  // what the server's own page sends, and what curl sends
+  const same = await fetch(`${BASE}/api/bots`, { method: "POST", headers: { "content-type": "application/json", origin: own }, body: JSON.stringify({ name: "같은출처봇", emoji: "🏠" }) });
+  const noOrigin = await fetch(`${BASE}/api/bots`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "컬봇", emoji: "⌨️" }) });
+  const after = await count();
+  // the socket has no same-origin rule in the browser: it has to have one here
+  const WebSocket2 = (await import("ws")).default;
+  const open = (origin: string) => new Promise<{ status: string; seen: string[] }>((resolve) => {
+    const ws = new WebSocket2(`ws://127.0.0.1:${PORT}/ws`, { origin });
+    const seen: string[] = [];
+    ws.on("message", (d) => seen.push(String(d).slice(0, 40)));
+    ws.on("open", () => { setTimeout(() => { ws.close(); resolve({ status: "open", seen }); }, 400); });
+    ws.on("unexpected-response", (_req, res) => resolve({ status: `refused ${res.statusCode}`, seen }));
+    ws.on("error", () => resolve({ status: "error", seen }));
+  });
+  // What the browser itself says (Sec-Fetch-Site, which a page cannot set) outranks the Host:
+  const viaProxy = await fetch(`${BASE}/api/bots`, { method: "POST", headers: { "content-type": "application/json", origin: "https://bots.example.com", host: "127.0.0.1:8940", "sec-fetch-site": "same-origin" }, body: JSON.stringify({ name: "프록시뒤봇", emoji: "🔁" }) });
+  const browserSaysOther = await fetch(`${BASE}/api/bots`, { method: "POST", headers: { "content-type": "application/json", origin: `http://127.0.0.1:${PORT}`, "sec-fetch-site": "cross-site" }, body: JSON.stringify({ name: "다른사이트봇" }) });
+  const otherPort = await fetch(`${BASE}/api/bots`, { method: "POST", headers: { "content-type": "application/json", origin: `http://127.0.0.1:${PORT}`, host: `127.0.0.1:${PORT}`, "sec-fetch-site": "same-site" }, body: JSON.stringify({ name: "다른포트봇" }) });
+  const afterVerdicts = ((await api("/api/bootstrap")).body as { bots: unknown[] }).bots.length;
+  const viaProxyBot = ((await api("/api/bootstrap")).body as { bots: { id: string; name: string }[] }).bots.find((b) => b.name === "프록시뒤봇");
+  if (viaProxyBot) await api(`/api/bots/${viaProxyBot.id}`, { method: "DELETE" });
+  const foreignSocket = await open(evil);
+  const ownSocket = await open(own);
+  for (const name of ["같은출처봇", "컬봇"]) {
+    const row = ((await api("/api/bootstrap")).body as { bots: { id: string; name: string }[] }).bots.find((b) => b.name === name);
+    if (row) await api(`/api/bots/${row.id}`, { method: "DELETE" });
+  }
+  record("a page on another site cannot talk to this server: its requests are refused, its socket is refused, and nothing is made",
+    cross.status === 403 && opaque.status === 403 && crossGet.status === 403 && afterAttacks === before && same.status === 201 && noOrigin.status === 201 && after === before + 2
+      && viaProxy.status === 201 && browserSaysOther.status === 403 && otherPort.status === 403 && afterVerdicts === after + 1
+      && foreignSocket.status === "refused 403" && foreignSocket.seen.length === 0 && ownSocket.status === "open" && ownSocket.seen.some((m) => m.includes("hello")),
+    `POST from another site=${cross.status}, with an opaque origin=${opaque.status}, GET from it=${crossGet.status}, bots made by them=${afterAttacks - before} | own origin=${same.status}, no origin (curl)=${noOrigin.status} | the browser's own word: its page behind a Host-rewriting proxy=${viaProxy.status}, "cross-site" although Origin matches=${browserSaysOther.status}, "same-site" (another port)=${otherPort.status}, bots made by those=${afterVerdicts - after} | socket from another site: ${foreignSocket.status}, ${foreignSocket.seen.length} messages seen; own socket: ${ownSocket.status}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

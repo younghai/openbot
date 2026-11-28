@@ -137,9 +137,9 @@ async function session(browser: Browser, opts: { token?: string; viewport?: { wi
   return { ctx, page, problems: () => problems, hits: (part) => requests.filter((p) => p.includes(part)).length };
 }
 
-async function openApp(page: Page): Promise<void> {
-  await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 20_000 });
-  await page.locator(".wizard, .sidebar, input[name=token]").first().waitFor({ timeout: 20_000 });
+async function openApp(page: Page, url = BASE): Promise<void> {
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
+  await page.locator(".wizard, .sidebar, input[name=token]").first().waitFor({ timeout: 60_000 });
   await sleep(400);
 }
 
@@ -640,6 +640,47 @@ try {
       `bots ${before.bots.length} → ${after.bots.length}, in the list ${listedBefore} → ${await sidebarBots()}`);
     record("team file: no console, page or HTTP errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
     await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ `pnpm dev`: the page is served by Vite, which proxies to the server
+  {
+    // The server refuses requests from pages on other sites (see origin.ts). Its own page must
+    // still get through when a proxy stands in between and rewrites the Host header — the first
+    // version of that rule refused every write made through this proxy.
+    const vitePort = await freePort();
+    const web = path.join(here, "..", "..", "..", "web");
+    const vite = spawn(path.join(web, "node_modules", ".bin", "vite"), ["--port", String(vitePort), "--strictPort", "--host", "127.0.0.1"], {
+      cwd: web, env: { ...process.env, OPENBOT_DEV_API: BASE }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    try {
+      const up = await waitFor(async () => {
+        try {
+          return (await fetch(`http://127.0.0.1:${vitePort}/`)).ok;
+        } catch {
+          return false;
+        }
+      }, 30_000, "the Vite dev server");
+      const s = await session(browser);
+      const { page } = s;
+      await openApp(page, `http://127.0.0.1:${vitePort}`);
+      await sleep(1500);
+      const connected = await page.locator(".ws-dot.on").count();
+      await page.locator(".side-item.new-bot").click();
+      await page.locator(".sidebar input[placeholder='이름']").fill("개발봇");
+      await page.locator(".sidebar button.btn.primary", { hasText: "만들기" }).click();
+      const opened = await waitFor(async () => /개발봇/.test(await title(page)), 15_000, "a bot made through the proxy");
+      const box = page.locator("textarea[placeholder^='메시지 입력']").first();
+      await box.fill("기억해: 프록시로 보낸 메시지");
+      await box.press("Enter");
+      const answered = await waitFor(async () => (await page.locator(".msg.assistant").count()) > 0, 60_000, "an answer through the proxy");
+      await sleep(800);
+      const refused = s.problems().filter((p) => /403/.test(p));
+      record("`pnpm dev` keeps working: through the Vite proxy the page reaches its server, requests and socket alike", up && connected === 1 && opened && answered && refused.length === 0,
+        `vite=${up} socket connected=${connected === 1} a bot made=${opened} answered=${answered} refused as cross-origin=${refused.length}${refused.length ? ` ${JSON.stringify(refused.slice(0, 2))}` : ""}`);
+      await s.ctx.close();
+    } finally {
+      vite.kill("SIGKILL");
+    }
   }
 
   // ------------------------------------------------------------ access token

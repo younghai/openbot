@@ -7,6 +7,7 @@ import { ensureDirs, PORT, SKILLS_DIR, VERSION, MEDIA_DIR } from "./config.js";
 import { requireAuth, wsTokenOk, AUTH_ENABLED } from "./auth.js";
 import { api } from "./routes.js";
 import { handleUpgrade } from "./ws.js";
+import { originAllowed } from "./origin.js";
 import { wireDelegation } from "./agent/loop.js";
 import { startRoutineScheduler } from "./routines.js";
 import { kickQueue } from "./queue.js";
@@ -51,6 +52,14 @@ function pruneState(): void {
 }
 
 const app = new Hono();
+// Before anything else: a page on another site must not be able to talk to this server at all
+// (see origin.ts). Requests that carry no Origin — curl, scripts — are not touched.
+app.use("/api/*", async (c, next) => {
+  if (!originAllowed({ origin: c.req.header("origin"), host: c.req.header("host"), fetchSite: c.req.header("sec-fetch-site") })) {
+    return c.json({ error: "요청이 이 서버가 아닌 출처의 페이지에서 왔습니다. (cross-origin request refused)" }, 403);
+  }
+  await next();
+});
 app.use("/api/*", requireAuth);
 app.route("/api", api);
 app.onError((err, c) => {

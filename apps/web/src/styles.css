@@ -435,6 +435,14 @@ code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; font-si
 .files-tabs .btn { flex: none; white-space: nowrap; }
 .files-tabs select { flex: 1 1 220px; min-width: 0; width: auto; }
 
+/* per-tool policy, folded under the presets */
+.tool-policy { margin-top: 12px; }
+.tool-policy > summary { cursor: pointer; font-weight: 600; }
+.tool-policy > input { max-width: 280px; margin: 4px 0 8px; }
+.tool-policy-table th, .tool-policy-table td { padding: 4px 8px; font-size: 12.5px; }
+.tool-policy-table select { width: auto; padding: 4px 8px; }
+.tool-policy-table tr.overridden code { color: var(--accent); }
+
 /* "⋯" beside a conversation's title */
 .conv-actions { position: relative; display: inline-flex; }
 .conv-menu { position: absolute; right: 0; top: calc(100% + 8px); min-width: 280px; max-width: min(360px, 86vw); z-index: 40;

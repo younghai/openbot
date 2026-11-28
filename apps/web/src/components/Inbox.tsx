@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { subscribe } from "../ws";
 import type { Approval, Bootstrap, PolicyPreset } from "../types";
+import { ToolPolicyEditor } from "./ToolPolicyEditor";
 
 /** 승인 Inbox: 'ask' 정책 도구가 실행 전 대기하는 곳. 정책 프리셋으로 승인 피로를 조절한다. */
 export function Inbox({ boot }: { boot: Bootstrap }): JSX.Element {
@@ -9,12 +10,13 @@ export function Inbox({ boot }: { boot: Bootstrap }): JSX.Element {
   const [err, setErr] = useState<string | null>(null);
   const [presets, setPresets] = useState<PolicyPreset[]>([]);
   const [currentPreset, setCurrentPreset] = useState<string>("");
+  const [overrides, setOverrides] = useState<{ tool: string; mode: string }[]>([]);
   const [allows, setAllows] = useState<{ scope: string; conversation_id: string; bot_id: string; tool: string; created_at: number }[]>([]);
   const [secretInput, setSecretInput] = useState<Record<string, string>>({});
 
   const load = () => {
     api.approvals().then(setRows).catch((e) => setErr(String(e.message ?? e)));
-    api.policyPresets().then((p) => { setPresets(p.presets); setCurrentPreset(p.current); }).catch(() => undefined);
+    api.policyPresets().then((p) => { setPresets(p.presets); setCurrentPreset(p.current); setOverrides(p.overrides ?? []); }).catch(() => undefined);
     api.approvalAllows().then(setAllows).catch(() => undefined);
   };
 
@@ -72,13 +74,19 @@ export function Inbox({ boot }: { boot: Bootstrap }): JSX.Element {
           {presets.find((p) => p.id === currentPreset)?.description ?? "정책 테이블이 프리셋과 다르게 수동 수정되었습니다. 이 상태에서는 봇별 정책과 저장된 허용 규칙이 전체 정책보다 우선하니 프리셋을 다시 적용하세요."}
         </p>
         <p className="muted small" style={{ marginBottom: 0 }}>
-          프리셋을 적용하면 <b>모든 봇</b>의 정책이 바뀌고, 봇별로 지정한 정책은 지워집니다.
+          프리셋을 적용하면 <b>모든 봇</b>의 정책이 바뀌고, 봇별로 지정한 정책과 도구별로 조정한 값은 지워집니다.
           {ownPolicy.length > 0 && (
             <>
               {" "}봇별 정책을 가진 봇: {ownPolicy.map((b) => `${b.emoji} ${b.name}(${presetName(b.policy_preset as string)})`).join(", ")}
             </>
           )}
         </p>
+        {overrides.length > 0 && (
+          <p className="small" role="status" style={{ marginBottom: 0 }}>
+            {presets.find((p) => p.id === currentPreset)?.name ?? currentPreset} 위에서 {overrides.length}개 도구를 직접 조정했습니다: {overrides.map((o) => `${o.tool}(${o.mode === "allow" ? "자동 허용" : "승인 필요"})`).join(", ")}. 이 값들은 봇별 정책보다 우선합니다.
+          </p>
+        )}
+        <ToolPolicyEditor presets={presets} current={currentPreset} overrides={overrides} onChanged={load} />
       </div>
       {pending.length === 0 && <div className="card muted">대기 중인 승인 요청이 없습니다.</div>}
       {pending.map((r) => {

@@ -2,8 +2,9 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { db, uid, now } from "../db.js";
 import { encrypt } from "../crypto.js";
-import { refreshSource, invalidateSource } from "../tools/dynamic.js";
-import { listApprovals, decideApproval, listToolPolicies, POLICY_PRESETS, applyPolicyPreset, currentPolicyPreset, listApprovalAllows, removeApprovalAllow } from "../approvals.js";
+import { refreshSource, invalidateSource, listDynamicTools } from "../tools/dynamic.js";
+import { audit, toolSpecsFor } from "../tools/gateway.js";
+import { listApprovals, decideApproval, listToolPolicies, setToolPolicy, POLICY_PRESETS, applyPolicyPreset, currentPolicyPreset, listApprovalAllows, removeApprovalAllow } from "../approvals.js";
 import { catalogEntries } from "../tool-catalog.js";
 
 export const sourcesRouter = new Hono();
@@ -93,7 +94,20 @@ sourcesRouter.delete("/approval-allows", (c) => {
   return c.json({ ok: true });
 });
 sourcesRouter.get("/tool-policies", (c) => c.json(listToolPolicies()));
-sourcesRouter.get("/tool-policies/presets", (c) => c.json({ presets: POLICY_PRESETS, current: currentPolicyPreset() }));
+// what the person set by hand travels with the preset, so the Inbox can say "잠금, two tools changed"
+sourcesRouter.get("/tool-policies/presets", (c) => c.json({ presets: POLICY_PRESETS, current: currentPolicyPreset(), overrides: listToolPolicies().filter((r) => r.explicit) }));
+
+// One tool, set by hand: above every preset until it is set back (mode null) or a preset is applied.
+sourcesRouter.put("/tool-policies/:tool", async (c) => {
+  const tool = c.req.param("tool");
+  const known = toolSpecsFor(0).some((t) => t.name === tool) || listDynamicTools().some((t) => t.name === tool);
+  if (!known) return c.json({ error: `unknown tool '${tool}'` }, 404);
+  const body = await c.req.json<{ mode?: unknown }>().catch(() => null);
+  if (body?.mode !== "allow" && body?.mode !== "ask" && body?.mode !== null) return c.json({ error: "mode must be \"allow\", \"ask\" or null" }, 400);
+  const row = setToolPolicy(tool, body.mode);
+  audit(null, tool, { via: "inbox-ui", mode: row.mode, explicit: row.explicit }, "allow", `user set tool policy from the 승인 Inbox`);
+  return c.json({ ok: true, ...row });
+});
 sourcesRouter.post("/tool-policies/presets/:id/apply", (c) => {
   try {
     const preset = applyPolicyPreset(c.req.param("id"));

@@ -76,16 +76,32 @@ export const POLICY_PRESETS: PolicyPreset[] = [
  * (measured). With no row to compare, a tool cannot contradict the preset; it is seeded with the
  * preset's value instead.
  */
-export function derivePolicyPreset(rows: { tool: string; mode: string }[]): string {
-  const byTool = new Map(rows.map((r) => [r.tool, r.mode]));
+export interface PolicyRow {
+  tool: string;
+  mode: string;
+  /** 1 when the person set this tool by hand in the 승인 Inbox (setToolPolicy) */
+  explicit?: number | boolean;
+}
+
+/**
+ * A tool the person set by hand is left out of the comparison: it says what they decided for that
+ * one tool, not which preset the rest came from. Without this, one tool loosened on a locked
+ * instance would read as "custom" — and "custom" does not outrank a bot's own preset.
+ */
+function byTool(rows: PolicyRow[]): Map<string, string> {
+  return new Map(rows.filter((r) => !r.explicit).map((r) => [r.tool, r.mode]));
+}
+
+export function derivePolicyPreset(rows: PolicyRow[]): string {
+  const modes = byTool(rows);
   for (const preset of POLICY_PRESETS) {
-    if (Object.entries(preset.changes).every(([tool, mode]) => !byTool.has(tool) || byTool.get(tool) === mode)) return preset.id;
+    if (Object.entries(preset.changes).every(([tool, mode]) => !modes.has(tool) || modes.get(tool) === mode)) return preset.id;
   }
   return "custom";
 }
 
 /** How many rows contradict a preset; 0 is a match. Used to name the closest one in a warning. */
-export function presetMismatches(rows: { tool: string; mode: string }[], preset: PolicyPreset): number {
-  const byTool = new Map(rows.map((r) => [r.tool, r.mode]));
-  return Object.entries(preset.changes).filter(([tool, mode]) => byTool.has(tool) && byTool.get(tool) !== mode).length;
+export function presetMismatches(rows: PolicyRow[], preset: PolicyPreset): number {
+  const modes = byTool(rows);
+  return Object.entries(preset.changes).filter(([tool, mode]) => modes.has(tool) && modes.get(tool) !== mode).length;
 }

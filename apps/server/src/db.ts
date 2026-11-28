@@ -173,6 +173,10 @@ CREATE TABLE IF NOT EXISTS approval_allows (
 );
 `);
 
+// A tool the person set by hand in the 승인 Inbox (additive). It has to exist before the seed
+// below, which leaves such rows out when it works out which preset the instance is on.
+try { db.exec("ALTER TABLE tool_policies ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0"); } catch { /* exists */ }
+
 // approval policy seed: read-only tools flow, side-effecting tools ask first
 {
   const seed: [string, "allow" | "ask"][] = [
@@ -228,7 +232,7 @@ CREATE TABLE IF NOT EXISTS approval_allows (
   // A tool this version added gets the value of the preset the operator already chose, not the
   // default from the list above. Seeded with the default instead, it contradicted the preset: a
   // locked instance then read as "custom" (measured) and stopped outranking per-bot presets.
-  const existing = db.prepare("SELECT tool, mode FROM tool_policies").all() as { tool: string; mode: string }[];
+  const existing = db.prepare("SELECT tool, mode, explicit FROM tool_policies").all() as { tool: string; mode: string; explicit: number }[];
   const chosen = POLICY_PRESETS.find((p) => p.id === derivePolicyPreset(existing));
   const ins = db.prepare("INSERT OR IGNORE INTO tool_policies (tool, mode) VALUES (?,?)");
   for (const [tool, mode] of seed) ins.run(tool, chosen?.changes[tool] ?? mode);

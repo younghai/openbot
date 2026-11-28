@@ -1492,6 +1492,56 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `unknown mode=${badMode.status} 81-char name=${longTitle.status} | stored ${stored?.title}/${stored?.responder_mode}/${stored?.instructions} | answers under "first bot only"=${answers} | channel gone=${!after.conversations.some((c) => c.id === id)}, members gone=${!after.channelMembers.some((m) => m.conversation_id === id)}, writing to it=${toRemoved.status} | direct conversation messages ${beforeWipe}→${afterWipe}, still listed=${stillListed}`);
 }
 
+// 49. a tool set by hand outranks every preset, and does not turn a locked instance into "custom"
+{
+  const put = (tool: string, mode: string | null) => api(`/api/tool-policies/${tool}`, { method: "PUT", body: JSON.stringify({ mode }) });
+  const overrides = async () => (await api("/api/tool-policies/presets")).body as { current: string; overrides: { tool: string; mode: string }[] };
+  await api("/api/tool-policies/presets/safe/apply", { method: "POST" });
+  const ws = await newBot("HandWs", "🔨");
+  const plain = await newBot("HandPlain", "✋");
+  await setPreset(ws.body.id, "workshop");
+  const badMode = await put("terminal.exec", "always");
+  const unknownTool = await put("no.such_tool", "ask");
+  // tightened: the workshop bot, which runs the terminal unasked, asks now
+  const tightened = await put("terminal.exec", "ask");
+  autoApprove = false;
+  const t = await say(ws.body.conversationId, "terminal 로 run 해줘");
+  const asksNow = await waitFor(async () => Boolean(await pendingFor(ws.body.id)), 15_000, "the workshop bot asks for the terminal");
+  await denyAllPending();
+  await waitJobDone(t.body.jobId, 30_000);
+  // loosened: a bot on the default policy runs python without asking
+  const loosened = await put("python.exec", "allow");
+  const p = await say(plain.body.conversationId, "pycode 로 계산해줘");
+  const pyOutcome = await waitJobDone(p.body.jobId, 60_000);
+  const pyAsked = Boolean(await pendingFor(plain.body.id, "python.exec"));
+  await denyAllPending();
+  // a locked instance with one tool loosened by hand is still locked, and still outranks a bot's own preset
+  await api("/api/tool-policies/presets/locked/apply", { method: "POST" });
+  await setPreset(ws.body.id, "workshop");
+  await put("knowledge.search", "allow");
+  const lockedState = await overrides();
+  const l = await say(ws.body.conversationId, "terminal 로 run 해줘");
+  const stillAsksUnderLocked = await waitFor(async () => Boolean(await pendingFor(ws.body.id)), 15_000, "잠금 outranks the bot's preset");
+  await denyAllPending();
+  await waitJobDone(l.body.jobId, 30_000);
+  // taken back: the tool follows the preset again
+  const back = await put("knowledge.search", null);
+  // applying a preset clears what was set by hand, along with the per-bot ones
+  await put("terminal.exec", "allow");
+  await api("/api/tool-policies/presets/safe/apply", { method: "POST" });
+  const afterPreset = await overrides();
+  const terminalRow = ((await api("/api/tool-policies")).body as { tool: string; mode: string; explicit: number }[]).find((r) => r.tool === "terminal.exec");
+  autoApprove = true;
+  await api(`/api/bots/${ws.body.id}`, { method: "DELETE" });
+  await api(`/api/bots/${plain.body.id}`, { method: "DELETE" });
+  record("a tool set by hand outranks every preset, and does not turn a locked instance into \"custom\"",
+    badMode.status === 400 && unknownTool.status === 404 && tightened.status === 200 && asksNow
+      && loosened.status === 200 && pyOutcome === "done" && !pyAsked
+      && lockedState.current === "locked" && lockedState.overrides.length === 1 && stillAsksUnderLocked
+      && back.body.explicit === 0 && back.body.mode === "ask" && afterPreset.current === "safe" && afterPreset.overrides.length === 0 && terminalRow?.mode === "ask" && terminalRow.explicit === 0,
+    `bad mode=${badMode.status} unknown tool=${unknownTool.status} | terminal set to ask → the workshop bot asks=${asksNow} | python set to allow → a default bot runs it unasked=${pyOutcome === "done" && !pyAsked} | locked with one tool changed: reads ${lockedState.current}, ${lockedState.overrides.length} override, the workshop bot still asks=${stillAsksUnderLocked} | taken back → ${back.body.mode}, explicit=${back.body.explicit} | after applying a preset: ${afterPreset.current}, ${afterPreset.overrides.length} overrides, terminal=${terminalRow?.mode}/${terminalRow?.explicit}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

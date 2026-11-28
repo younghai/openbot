@@ -36,6 +36,18 @@ describe("derivePolicyPreset", () => {
     expect(presetMismatches(rowsOf("locked"), preset("locked"))).toBe(0);
   });
 
+  it("leaves a tool the person set by hand out of the comparison", () => {
+    // one tool loosened on a locked instance is still a locked instance
+    const lockedWithOneChanged = rowsOf("locked").map((r) => (r.tool === "knowledge.list" ? { ...r, mode: "allow" as PolicyMode, explicit: 1 } : r));
+    expect(derivePolicyPreset(lockedWithOneChanged)).toBe("locked");
+    expect(presetMismatches(lockedWithOneChanged, preset("locked"))).toBe(0);
+    // the same row without the mark is what "custom" is for
+    const byHand = rowsOf("locked").map((r) => (r.tool === "knowledge.list" ? { ...r, mode: "allow" as PolicyMode } : r));
+    expect(derivePolicyPreset(byHand)).toBe("custom");
+    // a changed row also does not stand in for a missing one
+    expect(derivePolicyPreset(without(lockedWithOneChanged, "search.web"))).toBe("locked");
+  });
+
   it("keeps 잠금 the strictest preset tool for tool", () => {
     // policyFor lets a bot's own preset override the global row unless the global one is locked,
     // so locked may never be more permissive than safe or workshop

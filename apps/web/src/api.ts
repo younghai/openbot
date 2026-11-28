@@ -125,7 +125,12 @@ export const api = {
     if (!res.ok || !body.path) throw new Error(body.error ?? `HTTP ${res.status}`);
     return body as { path: string; url: string; name: string; size: number; contentType: string };
   },
-  policyPresets: () => req<{ presets: PolicyPreset[]; current: string }>("/tool-policies/presets"),
+  /** overrides: the tools the person set by hand, above every preset */
+  policyPresets: () => req<{ presets: PolicyPreset[]; current: string; overrides: { tool: string; mode: string }[] }>("/tool-policies/presets"),
+  toolPolicies: () => req<{ tool: string; mode: string; explicit: number }[]>("/tool-policies"),
+  /** mode null takes the decision back: the tool follows the preset again */
+  setToolPolicy: (tool: string, mode: "allow" | "ask" | null) =>
+    req<{ ok: boolean; tool: string; mode: string; explicit: number }>(`/tool-policies/${encodeURIComponent(tool)}`, { method: "PUT", body: JSON.stringify({ mode }) }),
   applyPolicyPreset: (id: string) => req<{ ok: boolean; applied?: string; error?: string }>(`/tool-policies/presets/${id}/apply`, { method: "POST" }),
 
   tasks: () => req<Task[]>("/tasks"),

@@ -561,6 +561,42 @@ try {
     await s.ctx.close();
   }
 
+  // ------------------------------------------------------------ one tool's policy, set by hand
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    await openSide(page, "🔒 승인");
+    await page.locator(".tool-policy > summary").click();
+    await page.locator(".tool-policy > input").fill("search.web");
+    const row = page.locator(".tool-policy-table tbody tr", { has: page.locator("code", { hasText: /^search\.web$/ }) });
+    const text = async () => (await row.innerText()).replace(/\s+/g, " ");
+    const stored = async (tool: string) => ((await api("/api/tool-policies")).body as { tool: string; mode: string; explicit: number }[]).find((r) => r.tool === tool);
+    const before = await text();
+    await row.locator("select").selectOption("ask");
+    const nowAsks = await waitFor(async () => /승인 필요\s*조정됨/.test(await text()), 5000, "the tool asks now");
+    const after = await text();
+    const summary = (await page.locator(".tool-policy > summary").innerText()).trim();
+    const said = (await page.locator(".card [role=status]").first().innerText().catch(() => "")).replace(/\s+/g, " ");
+    const kept = await stored("search.web");
+    await row.locator("select").selectOption("preset");
+    const back = await waitFor(async () => !/조정됨/.test(await text()), 5000, "back to the preset");
+    const restored = await stored("search.web");
+    record("one tool's policy can be set by hand from the 승인 Inbox, and set back", /자동 허용/.test(before) && nowAsks && /1개 조정됨/.test(summary) && /봇별 정책보다 우선/.test(said) && kept?.explicit === 1 && kept.mode === "ask" && back && restored?.explicit === 0 && restored.mode === "allow",
+      `before: "${before}" | after: "${after}" (${summary}) | stored explicit=${kept?.explicit}/${kept?.mode} | back: explicit=${restored?.explicit}/${restored?.mode}`);
+    // allowing a tool that asks is the one change that needs a yes; the dialog is dismissed here
+    await page.locator(".tool-policy > input").fill("terminal.exec");
+    const terminal = page.locator(".tool-policy-table tbody tr", { has: page.locator("code", { hasText: /^terminal\.exec$/ }) });
+    await terminal.locator("select").selectOption("allow");
+    await sleep(700);
+    const shown = await terminal.locator("select").inputValue();
+    const terminalRow = await stored("terminal.exec");
+    record("allowing a tool that asks, by hand, needs the confirmation", shown === "preset" && terminalRow?.explicit === 0 && terminalRow.mode === "ask",
+      `select shows "${shown}" | stored explicit=${terminalRow?.explicit}/${terminalRow?.mode}`);
+    record("per-tool policy: no console, page or HTTP errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
+    await s.ctx.close();
+  }
+
   // ------------------------------------------------------------ access token
   const TOKEN = "ui-gate-token";
   await stopServer();

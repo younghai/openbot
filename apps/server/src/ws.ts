@@ -49,7 +49,8 @@ wss.on("connection", (ws: WebSocket) => {
           send({ type: "chat.accepted", jobId: res, conversationId: msg.conversationId });
         }
       } catch (err) {
-        send({ type: "chat.error", error: err instanceof Error ? err.message : String(err) });
+        // with the conversation, so the client can show the failure where the message was typed
+        send({ type: "chat.error", conversationId: msg.conversationId, error: err instanceof Error ? err.message : String(err) });
       }
       return;
     }

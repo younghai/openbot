@@ -1632,6 +1632,30 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `POST from another site=${cross.status}, with an opaque origin=${opaque.status}, GET from it=${crossGet.status}, bots made by them=${afterAttacks - before} | own origin=${same.status}, no origin (curl)=${noOrigin.status} | the browser's own word: its page behind a Host-rewriting proxy=${viaProxy.status}, "cross-site" although Origin matches=${browserSaysOther.status}, "same-site" (another port)=${otherPort.status}, bots made by those=${afterVerdicts - after} | socket from another site: ${foreignSocket.status}, ${foreignSocket.seen.length} messages seen; own socket: ${ownSocket.status}`);
 }
 
+// 52. the socket path the API document describes (chat.send) was never run by any check
+{
+  const WebSocket2 = (await import("ws")).default;
+  const ws = new WebSocket2(`ws://127.0.0.1:${PORT}/ws`);
+  const events: Record<string, unknown>[] = [];
+  ws.on("message", (d) => { try { events.push(JSON.parse(String(d)) as Record<string, unknown>); } catch { /* not json */ } });
+  await new Promise<void>((resolve, reject) => { ws.on("open", () => resolve()); ws.on("error", reject); });
+  const b = await newBot("WsBot", "📡");
+  ws.send(JSON.stringify({ type: "chat.send", conversationId: b.body.conversationId, content: "기억해: 소켓으로 보낸 메시지" }));
+  ws.send(JSON.stringify({ type: "chat.send", conversationId: "no-such-conversation", content: "어디로?" }));
+  const accepted = await waitFor(async () => events.some((e) => e.type === "chat.accepted" && e.conversationId === b.body.conversationId), 10_000, "chat.accepted");
+  const jobId = events.find((e) => e.type === "chat.accepted")?.jobId as string | undefined;
+  const outcome = jobId ? await waitJobDone(jobId, 60_000) : "timeout";
+  // read after the exchange: the frames of a socket arrive a moment after it opens
+  const hello = events.some((e) => e.type === "hello");
+  const refused = events.some((e) => e.type === "chat.error" && e.conversationId === "no-such-conversation" && e.error === "conversation not found");
+  const said = (await messagesOf(b.body.conversationId)).some((m) => m.role === "user" && m.content.includes("소켓으로 보낸 메시지"));
+  ws.close();
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("the documented socket path works: chat.send over the WebSocket is accepted, run and kept, and an unknown conversation is refused",
+    hello && accepted && outcome === "done" && said && refused,
+    `hello=${hello} accepted=${accepted} job=${outcome} message kept=${said} unknown conversation → chat.error=${refused}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

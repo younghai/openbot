@@ -236,9 +236,12 @@ export interface BotTemplate {
 export interface UsageCap {
   bot_id: string;
   bot_name: string | null;
+  /** stored, not enforced — only the monthly cap is */
   daily_token_cap: number | null;
   monthly_token_cap: number | null;
   enabled: number;
+  /** tokens this bot's answers used over the last 30 days */
+  used_30d?: number;
 }
 
 export interface NotificationRow {

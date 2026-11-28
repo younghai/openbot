@@ -159,10 +159,8 @@ function toolDefsFor(depth: number): ToolDef[] {
 
 /** Run the agent loop to completion. Persists assistant/tool messages when conversationId is set. */
 
-/** Spend cap check: refuse to run when the bot is over its monthly token cap. */
-function checkSpendCap(botId: string): void {
-  const cap = db.prepare("SELECT * FROM usage_caps WHERE bot_id=? AND enabled=1").get(botId) as { monthly_token_cap: number | null } | undefined;
-  if (!cap?.monthly_token_cap) return;
+/** Tokens this bot's answers used over the last 30 days — the number its monthly cap is held against. */
+export function tokensUsedThisMonth(botId: string): number {
   const usage = db.prepare(
     "SELECT meta FROM messages WHERE bot_id=? AND role='assistant' AND meta LIKE '%usage%' AND created_at > ?"
   ).all(botId, Date.now() - 30 * 86_400_000) as { meta: string }[];
@@ -173,6 +171,14 @@ function checkSpendCap(botId: string): void {
       monthly += (m.usage?.inputTokens ?? 0) + (m.usage?.outputTokens ?? 0);
     } catch { }
   }
+  return monthly;
+}
+
+/** Spend cap check: refuse to run when the bot is over its monthly token cap. */
+function checkSpendCap(botId: string): void {
+  const cap = db.prepare("SELECT * FROM usage_caps WHERE bot_id=? AND enabled=1").get(botId) as { monthly_token_cap: number | null } | undefined;
+  if (!cap?.monthly_token_cap) return;
+  const monthly = tokensUsedThisMonth(botId);
   if (monthly > cap.monthly_token_cap) {
     throw new Error("spend cap exceeded: monthly " + monthly + " / " + cap.monthly_token_cap + " tokens");
   }
@@ -259,10 +265,12 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
       return { text, toolCount };
     }
 
-    // persist the assistant tool-call turn
+    // Persist the assistant tool-call turn, with what this model call cost. The monthly cap and
+    // the usage figures sum what assistant messages carry, and a run that uses tools is several
+    // model calls: only the last one used to be written down, so the rest was never counted.
     if (opts.conversationId) {
       insertMessage(opts.conversationId, bot.id, "assistant", textContent(res.message.content), {
-        meta: { tool_calls: res.message.tool_calls, model: res.model },
+        meta: { tool_calls: res.message.tool_calls, model: res.model, usage: res.usage },
       });
     }
 

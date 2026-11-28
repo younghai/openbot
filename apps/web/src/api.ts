@@ -64,6 +64,9 @@ export function friendlyMessage(raw: string): string {
     const inner = record.error ?? record.detail ?? record.message;
     text = typeof inner === "string" ? inner : JSON.stringify(inner);
   }
+  // what the server says when a bot has used its allowance — the number and where to change it
+  const cap = /^spend cap exceeded: monthly (\d+) \/ (\d+) tokens$/.exec(text);
+  if (cap) return `이 봇이 이번 달에 쓸 수 있는 토큰(${Number(cap[2]).toLocaleString()})을 다 썼습니다 (${Number(cap[1]).toLocaleString()}). 봇 편집의 "이번 달 토큰 상한"에서 올리거나 다음 달까지 기다리세요.`;
   // a message already written for people is left alone ("approval timed out (10분 무응답)")
   if (/[가-힣]/.test(text)) return text;
   return UNANSWERED.find(([pattern]) => pattern.test(text))?.[1] ?? (text || "요청에 실패했습니다");
@@ -168,7 +171,7 @@ export const api = {
     req<{ preview?: unknown; imported?: { bots: number; channels: number; routines: number } }>("/teams/import", { method: "POST", body: JSON.stringify({ markdown, dryRun }) }),
   duplicateBot: (id: string) => req<{ id: string; name: string; conversationId: string }>(`/bots/${id}/duplicate`, { method: "POST" }),
   usageCaps: () => req<UsageCap[]>("/usage-caps"),
-  putUsageCap: (botId: string, body: { dailyTokenCap?: number; monthlyTokenCap?: number; enabled?: boolean }) =>
+  putUsageCap: (botId: string, body: { dailyTokenCap?: number | null; monthlyTokenCap?: number | null; enabled?: boolean }) =>
     req<{ ok: boolean }>(`/usage-caps/${botId}`, { method: "PUT", body: JSON.stringify(body) }),
   backup: () => req<{ ok: boolean; file: string; bytes: number }>("/backup", { method: "POST" }),
   files: (scope: "memory" | "workspace", computerId?: string, botId?: string, path?: string) =>

@@ -279,17 +279,30 @@ platformRouter.post("/notifications/read-all", (c) => c.json({ ok: true, marked:
 
 // ---------------------------------------------------------------- usage caps
 
-platformRouter.get("/usage-caps", (c) => {
-  const rows = db.prepare("SELECT uc.*, b.name as bot_name FROM usage_caps uc LEFT JOIN bots b ON b.id=uc.bot_id").all();
-  return c.json(rows);
+platformRouter.get("/usage-caps", async (c) => {
+  const { tokensUsedThisMonth } = await import("../agent/loop.js");
+  // every bot, not only those with a cap row: what was used is worth seeing before there is a
+  // cap to compare it with
+  const rows = db.prepare("SELECT b.id AS bot_id, b.name AS bot_name, uc.daily_token_cap, uc.monthly_token_cap, COALESCE(uc.enabled, 0) AS enabled FROM bots b LEFT JOIN usage_caps uc ON uc.bot_id=b.id ORDER BY b.created_at").all() as { bot_id: string }[];
+  // with what was used, the number a person has to compare the cap with
+  return c.json(rows.map((row) => ({ ...row, used_30d: tokensUsedThisMonth(row.bot_id) })));
 });
 
 platformRouter.put("/usage-caps/:botId", async (c) => {
-  const body = await c.req.json<{ dailyTokenCap?: number; monthlyTokenCap?: number; enabled?: boolean }>();
+  const raw = (await c.req.json().catch(() => null)) as { dailyTokenCap?: unknown; monthlyTokenCap?: unknown; enabled?: unknown } | null;
+  // Only the monthly cap is enforced (checkSpendCap). A cap that is negative or not a number
+  // would cap nothing or cap everything.
+  const asCap = (value: unknown): number | null | "invalid" => {
+    if (value === undefined || value === null) return null;
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : "invalid";
+  };
+  const monthly = asCap(raw?.monthlyTokenCap);
+  const daily = asCap(raw?.dailyTokenCap);
+  if (monthly === "invalid" || daily === "invalid") return c.json({ error: "token caps must be whole numbers of 0 or more" }, 400);
   const botId = c.req.param("botId");
   if (!db.prepare("SELECT 1 FROM bots WHERE id=?").get(botId)) return c.json({ error: "bot not found" }, 404);
   db.prepare("INSERT INTO usage_caps (bot_id, daily_token_cap, monthly_token_cap, enabled) VALUES (?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET daily_token_cap=excluded.daily_token_cap, monthly_token_cap=excluded.monthly_token_cap, enabled=excluded.enabled").run(
-    botId, body.dailyTokenCap ?? null, body.monthlyTokenCap ?? null, body.enabled ? 1 : 0
+    botId, daily, monthly, raw?.enabled === true ? 1 : 0
   );
   return c.json({ ok: true });
 });

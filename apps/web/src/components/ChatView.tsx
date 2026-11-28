@@ -91,6 +91,7 @@ export function ChatView({
   boot,
   refresh,
   onOpenSettings,
+  onOpenChat,
 }: {
   conversationId: string;
   /** a question written elsewhere (the Files page after an upload), put in the box for the person to send or change */
@@ -98,6 +99,7 @@ export function ChatView({
   boot: Bootstrap;
   refresh: () => void;
   onOpenSettings?: () => void;
+  onOpenChat?: (conversationId: string) => void;
 }): JSX.Element {
   const conv = boot.conversations.find((c) => c.id === conversationId);
   const bot = boot.bots.find((b) => b.id === conv?.bot_id) ?? null;
@@ -499,7 +501,7 @@ export function ChatView({
           {bot && <button className="icon-btn" title="봇 편집" onClick={() => setShowEdit(true)}>✏️</button>}
         </div>
       </header>
-      {showEdit && bot && <EditBotModal boot={boot} bot={bot} onClose={() => setShowEdit(false)} refresh={refresh} />}
+      {showEdit && bot && <EditBotModal boot={boot} bot={bot} onClose={() => setShowEdit(false)} refresh={refresh} onOpenChat={onOpenChat} />}
 
       {callMode && (
         <div className="call-banner">

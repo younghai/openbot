@@ -59,6 +59,7 @@ export function App(): JSX.Element {
   const [searchOpen, setSearchOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
   const [wizardDone, setWizardDone] = useState(() => localStorage.getItem("openbotWizardDone") === "1");
   const [loginError, setLoginError] = useState("");
   const [checkingToken, setCheckingToken] = useState(false);
@@ -153,8 +154,13 @@ export function App(): JSX.Element {
     return boot?.bots.find((b) => b.id === conv?.bot_id) ?? null;
   };
 
-  const dmConversations = (boot?.conversations ?? []).filter((c) => c.kind === "dm");
-  const visibleBots = new Set(boot?.bots.filter((b) => !b.hidden).map((b) => b.id) ?? []);
+  // Pinned first, hidden gone. Both had an endpoint and no effect here: a pin only drew a 📌
+  // where the bot already was, and a hidden bot stayed in the list (visibleBots was never read).
+  const dmConversations = (boot?.conversations ?? []).filter((c) => c.kind === "dm")
+    .map((conv) => ({ conv, bot: botFor(conv.id) }))
+    .sort((a, b) => (b.bot?.pinned ?? 0) - (a.bot?.pinned ?? 0));
+  const shownBots = dmConversations.filter((x) => !x.bot?.hidden);
+  const hiddenBots = dmConversations.flatMap((x) => (x.bot?.hidden ? [x.bot] : []));
   const channelConversations = (boot?.conversations ?? []).filter((c) => c.kind === "channel");
 
   if (needToken) {
@@ -264,22 +270,35 @@ export function App(): JSX.Element {
         <div className="side-section">
           <div className="side-title">봇</div>
           {dmConversations.length === 0 && <div className="muted small">봇이 없습니다 — 아래에서 만들세요</div>}
-          {dmConversations.map((conv) => {
-            const bot = botFor(conv.id);
-            return (
-              <button
-                key={conv.id}
-                className={`side-item ${page.kind === "chat" && page.conversationId === conv.id ? "active" : ""}`}
-                onClick={() => setPage({ kind: "chat", conversationId: conv.id })}
-              >
-                <span className="side-emoji">{bot?.emoji ?? "🤖"}</span>
-                <span className="side-name">{bot?.name ?? "?"}</span>
-                {(bot as { pinned?: number })?.pinned === 1 && <span title="고정됨">📌</span>}
-                {bot?.status === "paused" && <span className="badge warn">일시정지</span>}
-              </button>
-            );
-          })}
+          {shownBots.map(({ conv, bot }) => (
+            <button
+              key={conv.id}
+              className={`side-item ${page.kind === "chat" && page.conversationId === conv.id ? "active" : ""}`}
+              onClick={() => setPage({ kind: "chat", conversationId: conv.id })}
+            >
+              <span className="side-emoji">{bot?.emoji ?? "🤖"}</span>
+              <span className="side-name">{bot?.name ?? "?"}</span>
+              {bot?.pinned === 1 && <span title="고정됨">📌</span>}
+              {bot?.status === "paused" && <span className="badge warn">일시정지</span>}
+            </button>
+          ))}
           <NewBotInline refresh={refresh} boot={boot} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} />
+          {/* a hidden bot keeps working; this is the only place to bring it back */}
+          {hiddenBots.length > 0 && (
+            <div className="hidden-bots">
+              <button className={`side-item ${showHidden ? "open" : ""}`} aria-expanded={showHidden} onClick={() => setShowHidden((v) => !v)}>
+                <span className="side-emoji">🙈</span>
+                <span className="side-name muted">숨긴 봇 {hiddenBots.length}개</span>
+                <span className="muted small">{showHidden ? "▴" : "▾"}</span>
+              </button>
+              {showHidden && hiddenBots.map((b) => (
+                <div key={b.id} className="hidden-bot">
+                  <span className="muted small" title={b.name}>{b.emoji} {b.name}</span>
+                  <button className="btn small" onClick={() => void api.hideBot(b.id, false).then(refresh)}>표시</button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="side-section">
@@ -369,7 +388,7 @@ export function App(): JSX.Element {
 
       <ErrorToast />
       <main className="main">
-        {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} draft={page.draft} boot={boot} refresh={refresh} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
+        {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} draft={page.draft} boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
         {page.kind === "channels" && <Channels boot={boot} refresh={refresh} onOpen={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "board" && <Board boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "welcome" && (

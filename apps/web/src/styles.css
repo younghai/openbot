@@ -431,6 +431,10 @@ code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; font-si
 .files-tabs .btn { flex: none; white-space: nowrap; }
 .files-tabs select { flex: 1 1 220px; min-width: 0; width: auto; }
 
+/* hidden bots: collapsed row, and one line per bot once opened */
+.hidden-bot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 10px 6px 30px; }
+.hidden-bot > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* first screen of an instance with no bot yet */
 .welcome { max-width: 1040px; }
 .welcome-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 16px 0; }

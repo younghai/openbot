@@ -441,6 +441,74 @@ try {
     await api(`/api/providers/${provider.body.id}`, { method: "DELETE" });
   }
 
+  // ------------------------------------------------------------ bot actions that had an endpoint and no screen
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    const botList = () => page.evaluate(() => {
+      const section = [...document.querySelectorAll<HTMLElement>(".side-title")].find((t) => t.innerText.trim() === "봇")?.parentElement;
+      return [...(section?.querySelectorAll<HTMLElement>(":scope > button.side-item") ?? [])]
+        .map((b) => ({ name: b.querySelector<HTMLElement>(".side-name")?.innerText.trim() ?? "", pinned: Boolean(b.querySelector('[title="고정됨"]')) }))
+        .filter((x) => x.name && !x.name.includes("새 봇"));
+    });
+    const edit = async () => { await page.locator('button[title="봇 편집"]').first().click(); await page.locator(".modal").waitFor({ timeout: 10_000 }); await sleep(500); };
+    await page.locator(".sidebar .side-item", { hasText: "문지기" }).first().click();
+    await sleep(600);
+    await edit();
+    await page.locator(".modal button", { hasText: "목록 위에 고정" }).click();
+    const onTop = await waitFor(async () => { const l = await botList(); return l[0]?.name === "문지기" && l[0].pinned; }, 5000, "pinned bot first");
+    const afterPin = await botList();
+    await page.locator(".modal button", { hasText: "복제하기" }).click();
+    const copyOpened = await waitFor(async () => /문지기 \(사본\)/.test(await title(page)), 10_000, "the copy's conversation opens");
+    const copies = ((await api("/api/bootstrap")).body as { bots: { name: string }[] }).bots.filter((b) => b.name === "문지기 (사본)").length;
+    await edit();
+    await page.locator(".modal button", { hasText: "목록에서 숨기기" }).click();
+    const hiddenGone = await waitFor(async () => !(await botList()).some((x) => x.name.includes("(사본)")), 5000, "hidden bot leaves the list");
+    const row = (await page.locator(".hidden-bots").innerText().catch(() => "")).replace(/\s+/g, " ");
+    await page.locator(".modal button", { hasText: "취소" }).click().catch(() => undefined);
+    await page.locator(".hidden-bots > button").click();
+    await sleep(400);
+    await page.locator(".hidden-bots button", { hasText: "표시" }).click();
+    const back = await waitFor(async () => (await botList()).some((x) => x.name.includes("(사본)")), 5000, "unhidden bot returns");
+    record("pin, duplicate and hide do what they say — and a hidden bot can be brought back",
+      onTop && copyOpened && copies === 1 && hiddenGone && /숨긴 봇 1개/.test(row) && back,
+      `after pin: ${afterPin.map((x) => x.name + (x.pinned ? "📌" : "")).join(", ")} | the copy's conversation opens=${copyOpened} | hidden leaves the list=${hiddenGone}, row "${row}" | back=${back}`);
+
+    // The cap, on a bot that runs the fixture model (it reports 15 tokens a call). Two plain
+    // turns: a message that makes the model call a tool would wait for an approval here.
+    const provider = await api("/api/providers", { method: "POST", body: JSON.stringify({ name: "ui-fixture", kind: "openai-compatible", baseUrl: `http://127.0.0.1:${fixture!.port}/v1`, apiKey: "fixture-key", model: "ui-fixture" }) });
+    const spender = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "지출봇", emoji: "💸", providerId: provider.body.id }) });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".sidebar").waitFor();
+    await sleep(700);
+    await page.locator(".sidebar .side-item", { hasText: "지출봇" }).first().click();
+    await sleep(600);
+    const box = page.locator("textarea[placeholder^='메시지 입력']").first();
+    for (const hello of ["안녕", "안녕하세요"]) {
+      await box.fill(hello);
+      await box.press("Enter");
+      await waitFor(() => idle(spender.body.conversationId), 30_000, "an answer");
+      await sleep(600);
+    }
+    await edit();
+    const used = (await page.locator(".modal").innerText()).match(/지난 30일 사용 ([\d,]+)/)?.[1];
+    await page.locator(".modal input[type=checkbox]").check();
+    await page.locator(".modal input[type=number]").fill("20");
+    await page.locator(".modal .btn.primary", { hasText: "저장" }).click();
+    await waitFor(async () => (await page.locator(".modal").count()) === 0, 5000, "saved");
+    await box.fill("또 안녕");
+    await box.press("Enter");
+    const failure = page.locator(".msg.failure");
+    const stopped = await waitFor(async () => (await failure.count()) === 1, 30_000, "stopped by the cap");
+    const said = stopped ? (await failure.innerText()).replace(/\s+/g, " ") : "";
+    record("the monthly cap shows what was used, is set from the bot's edit window, and a bot over it says so in words", used === "30" && stopped && /다 썼습니다 \(30\)/.test(said) && /\(20\)/.test(said), `used after two turns=${used} | stopped=${stopped} | "${said.slice(0, 100)}"`);
+    record("bot actions: no console, page or HTTP errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
+    await s.ctx.close();
+    await api(`/api/bots/${spender.body.id}`, { method: "DELETE" });
+    await api(`/api/providers/${provider.body.id}`, { method: "DELETE" });
+  }
+
   // ------------------------------------------------------------ access token
   const TOKEN = "ui-gate-token";
   await stopServer();

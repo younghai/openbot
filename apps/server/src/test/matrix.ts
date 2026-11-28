@@ -1430,6 +1430,34 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `upload=${first.status} listed=${listed} same name again=${again.status} overwrite=${replaced.status} "../../x" stored as="${traversal.body.path}" hidden name=${hidden.status} 26MB=${oversize.status}`);
 }
 
+// 47. the monthly cap counts every model call of a run — only the last one used to be written down
+{
+  const p = await api("/api/providers", { method: "POST", body: JSON.stringify({ name: "fixture-cap", kind: "openai-compatible", baseUrl: `http://127.0.0.1:${fixture.port}/v1`, apiKey: "fixture-key", model: "fixture-cap" }) });
+  const b = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "CapBot", emoji: "📈", providerId: p.body.id }) });
+  type CapRow = { bot_id: string; used_30d: number; monthly_token_cap: number | null; enabled: number };
+  const caps = async () => ((await api("/api/usage-caps")).body as CapRow[]).find((r) => r.bot_id === b.body.id);
+  const turn = async (content: string) => {
+    const r = await api(`/api/conversations/${b.body.conversationId}/messages`, { method: "POST", body: JSON.stringify({ content }) });
+    const outcome = await waitJobDone(r.body.jobId, 60_000);
+    const job = ((await api("/api/queue")).body as { id: string; result?: string }[]).find((j) => j.id === r.body.jobId);
+    return { outcome, result: job?.result ?? "" };
+  };
+  // the fixture answers 15 tokens per call; a tool call and the answer are two calls
+  const first = await turn("pets 목록 보여줘");
+  const usedAfterOneTurn = (await caps())?.used_30d;
+  const invalid = await api(`/api/usage-caps/${b.body.id}`, { method: "PUT", body: JSON.stringify({ monthlyTokenCap: -5, enabled: true }) });
+  await api(`/api/usage-caps/${b.body.id}`, { method: "PUT", body: JSON.stringify({ monthlyTokenCap: 20, enabled: true }) });
+  const blocked = await turn("pets 다시 보여줘");
+  await api(`/api/usage-caps/${b.body.id}`, { method: "PUT", body: JSON.stringify({ monthlyTokenCap: 100_000, enabled: true }) });
+  const allowed = await turn("pets 한 번 더 보여줘");
+  const end = await caps();
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  await api(`/api/providers/${p.body.id}`, { method: "DELETE" });
+  record("the monthly token cap counts every model call of a run, and stops a bot that is over it",
+    first.outcome === "done" && usedAfterOneTurn === 30 && invalid.status === 400 && blocked.outcome === "error" && /spend cap exceeded: monthly 30 \/ 20 tokens/.test(blocked.result) && allowed.outcome === "done" && end?.used_30d === 60,
+    `one turn (tool call + answer)=${usedAfterOneTurn} tokens (was 15 when only the last call counted) | negative cap=${invalid.status} | over a cap of 20 → ${blocked.outcome}: "${blocked.result.slice(0, 44)}" | under a cap of 100000 → ${allowed.outcome}, total ${end?.used_30d}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

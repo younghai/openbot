@@ -6,9 +6,10 @@
  * while running this project's own test matrix). From then on every search came back empty, with
  * nothing to tell a blocked engine from a query with no hits, so a model kept rewording the query.
  *
- * A search that gets nothing from DuckDuckGo now falls back to Wikipedia's search API, which does
- * not challenge, and the result says which source answered. Wikipedia is an encyclopedia: good
- * for "what is X", no use for news.
+ * A search that gets nothing from DuckDuckGo now falls back to two sources that do not challenge,
+ * and the result says which one answered: Google News' feed for a question about news (headlines,
+ * publisher, time), and Wikipedia's search API for everything else. Wikipedia is an encyclopedia:
+ * good for "what is X", no use for news.
  *
  * No DB import — the unit tests call these against a local HTTP server.
  */
@@ -31,18 +32,22 @@ interface Page {
 }
 
 export type SearchOutcome =
-  | { query: string; source: "duckduckgo" | "wikipedia"; results: SearchHit[]; note?: string }
+  | { query: string; source: "duckduckgo" | "wikipedia" | "google-news"; results: SearchHit[]; note?: string }
   | { query: string; results: []; note: string; blocked?: true };
 
 export interface SearchBases {
   duckduckgo: string;
   wikipedia(lang: string): string;
+  news(lang: "ko" | "en"): string;
 }
 
 const DEFAULT_BASES: SearchBases = {
   duckduckgo: "https://html.duckduckgo.com/html/",
   wikipedia: (lang) => `https://${lang}.wikipedia.org/w/api.php`,
+  news: () => "https://news.google.com/rss/search",
 };
+
+const langOf = (query: string): "ko" | "en" => (/[가-힣]/.test(query) ? "ko" : "en");
 
 // Wikimedia asks for a User-Agent that identifies the software and a way to reach its operator.
 const WIKIPEDIA_UA = "OpenBot/1.0 (self-hosted bot platform; https://github.com/younghai/openbot)";
@@ -132,37 +137,153 @@ async function wikipediaPages(search: string, lang: string, base: SearchBases["w
   return Object.values(body?.query?.pages ?? {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
 }
 
-/** Wikipedia matches every word of a query, so a question sent as a sentence ("X 이 뭐야",
- *  "what is X") finds nothing — measured: "model context protocol" had 6 hits, the same words with
- *  "이 뭐야" had 0. Ask again with the shortest word removed. What is left over from a sentence is
- *  its filler, not its subject, and this runs only on the empty-answer path. */
+/** How often Wikipedia is asked again for one search, at most. */
 const RELAX_STEPS = 4;
 
+/** The word without what a sentence adds to it: punctuation, and a Korean particle ("대통령은"
+ *  is 대통령). A title naming the word names it without these. */
+function stem(word: string): string {
+  const bare = word.toLowerCase().replace(/[?!.,]+$/, "").replace(/(?:으로|에서|부터|까지|처럼|보다|은|는|이|가|을|를|의|에|로|도|만|과|와|랑)$/, "");
+  return bare.length >= 2 ? bare : word.toLowerCase();
+}
+
+/** How much of the query a page's title carries; the two sentences under it break a tie. */
+function rankBy(words: string[]): (a: Page, b: Page) => number {
+  const inTitle = (p: Page) => words.filter((w) => (p.title ?? "").toLowerCase().includes(w)).length;
+  const inExtract = (p: Page) => words.filter((w) => (p.extract ?? "").toLowerCase().includes(w)).length;
+  return (a, b) => 2 * inTitle(b) + inExtract(b) - (2 * inTitle(a) + inExtract(a));
+}
+
+/**
+ * Wikipedia matches every word of a query, so a question sent as a sentence ("X 이 뭐야", "what is
+ * X") finds nothing — measured: "model context protocol" had 6 hits, the same words with "이 뭐야"
+ * had 0. When nothing comes back, the shortest word is dropped and it is asked again, as before.
+ *
+ * Something coming back is not the same as the right thing coming back. A model writes its query
+ * as the subject and then what to do with it ("Model Context Protocol definition summary"), and
+ * Wikipedia ranks articles about the last words: that query's first hit was "Communication
+ * protocol" (measured), and the model concluded the protocol had no definition. So the first hit
+ * has to name the query; until one does, the last word is dropped and the shorter query asked as
+ * well. Nothing found is thrown away: every page from every ask is kept, and the order is decided
+ * here by what the titles carry.
+ */
 async function wikipediaResults(query: string, base: SearchBases["wikipedia"]): Promise<SearchHit[]> {
-  const lang = /[가-힣]/.test(query) ? "ko" : "en";
-  let words = query.split(/\s+/).filter(Boolean);
+  const lang = langOf(query);
+  let words = query.split(/\s+/).map(stem).filter(Boolean);
+  let asked = query.split(/\s+/).filter(Boolean);
+  const found: Page[] = [];
+  const seen = new Set<string>();
   for (let step = 0; ; step++) {
-    const pages = await wikipediaPages(words.join(" "), lang, base);
-    if (pages.length || words.length < 2 || step === RELAX_STEPS) {
-      return pages
-        .filter((p) => p.title && p.fullurl)
-        .map((p) => ({ title: p.title as string, url: p.fullurl as string, snippet: (p.extract ?? "").replace(/\s+/g, " ").trim().slice(0, 240) }));
+    const pages = await wikipediaPages(asked.join(" "), lang, base);
+    for (const p of pages) {
+      if (p.fullurl && !seen.has(p.fullurl)) {
+        seen.add(p.fullurl);
+        found.push(p);
+      }
     }
-    const shortest = words.reduce((min, w, i) => (w.length < words[min].length ? i : min), 0);
-    words = words.filter((_, i) => i !== shortest);
+    const first = pages.find((p) => p.title && p.fullurl);
+    const namesQuery = Boolean(first) && asked.every((w) => (first!.title as string).toLowerCase().includes(stem(w)));
+    // with an answer in hand: stop once it names the query, or too few words are left to shed one;
+    // with none: keep shedding down to a single word, as before
+    if (step === RELAX_STEPS || (found.length ? namesQuery || asked.length < 3 : asked.length < 2)) {
+      // ranked by what the query that named the subject asked for: the sentence's tail is not it
+      if (namesQuery) words = asked.map(stem).filter(Boolean);
+      break;
+    }
+    // off the subject: the sentence's tail goes first; nothing at all: the shortest word does
+    const drop = found.length ? asked.length - 1 : asked.reduce((min, w, i) => (w.length < asked[min].length ? i : min), 0);
+    asked = asked.filter((_, i) => i !== drop);
   }
+  return found
+    .sort(rankBy(words))
+    .filter((p) => p.title)
+    .slice(0, 6)
+    .map((p) => ({ title: p.title as string, url: p.fullurl as string, snippet: (p.extract ?? "").replace(/\s+/g, " ").trim().slice(0, 240) }));
+}
+
+// ---------------------------------------------------------------- news
+
+/** What makes a question a news question; an encyclopedia is the wrong place for these. */
+const NEWS_SHAPE = /\b(?:news|headlines?|breaking)\b|뉴스|속보|헤드라인/i;
+
+/** "Sat, 28 Nov 2026 08:00:00 GMT" → how long ago that was, for a reader deciding what to open. */
+function howLongAgo(rfc: string): string {
+  const at = Date.parse(rfc);
+  if (!Number.isFinite(at)) return "";
+  const hours = Math.round((Date.now() - at) / 3_600_000);
+  if (hours < 1) return "방금 전";
+  if (hours < 24) return `${hours}시간 전`;
+  if (hours < 48) return "어제";
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+/**
+ * Google News' search feed: an ordinary RSS file with no key and no challenge (measured from an
+ * address DuckDuckGo had blocked: 102 items for "AI news"). Each item is a headline with the
+ * publisher and the time it ran, and a link that redirects through Google to the article.
+ */
+async function newsResults(query: string, lang: "ko" | "en", base: string): Promise<SearchHit[]> {
+  // the edition decides language and country of the headlines
+  const edition = lang === "ko" ? "hl=ko&gl=KR&ceid=KR:ko" : "hl=en-US&gl=US&ceid=US:en";
+  const res = await fetch(`${base}?q=${encodeURIComponent(query)}&${edition}`, {
+    headers: { "user-agent": WIKIPEDIA_UA, accept: "application/rss+xml, application/xml, text/xml" },
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res.ok) throw new Error(`news HTTP ${res.status}`);
+  const xml = await res.text();
+  const hits: SearchHit[] = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/g;
+  let item: RegExpExecArray | null;
+  while ((item = itemRe.exec(xml)) && hits.length < 8) {
+    const field = (tag: string): string => decodeEntities(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`).exec(item![1])?.[1] ?? "");
+    const url = field("link") || field("guid");
+    const title = field("title");
+    if (!title || !/^https?:\/\//.test(url)) continue;
+    const from = [field("source"), howLongAgo(field("pubDate"))].filter(Boolean).join(" · ");
+    hits.push({ title: title.slice(0, 160), url, snippet: from.slice(0, 240) });
+  }
+  return hits;
 }
 
 export async function webSearch(query: string, bases: SearchBases = DEFAULT_BASES): Promise<SearchOutcome> {
-  const { html, blocked } = await ddgHtml(query, bases.duckduckgo);
+  // No answer at all is no result either. A connection to DuckDuckGo that fails outright used to
+  // end the search with an error (measured against the real engine: curl timed out), so the sources
+  // that do answer were never asked.
+  let html = "";
+  let blocked = false;
+  let unreachable = false;
+  try {
+    ({ html, blocked } = await ddgHtml(query, bases.duckduckgo));
+  } catch {
+    unreachable = true;
+  }
   const results = ddgResults(html);
   if (results.length) return { query, source: "duckduckgo", results };
 
   let note: string;
-  if (blocked) {
+  if (unreachable) {
+    note = "DuckDuckGo에 연결하지 못했습니다. 검색어를 바꿔 다시 호출해도 결과가 같으니 하지 마세요.";
+  } else if (blocked) {
     note = "DuckDuckGo가 이 서버의 검색 요청을 일시적으로 차단했습니다(사람 확인 요구). 검색어를 바꿔 다시 호출해도 결과가 같으니 하지 마세요.";
   } else {
     note = "DuckDuckGo 검색 결과가 없습니다.";
+  }
+  const refused = blocked || unreachable;
+  const lang = langOf(query);
+  if (NEWS_SHAPE.test(query)) {
+    try {
+      const news = await newsResults(query, lang, bases.news(lang));
+      if (news.length) {
+        return {
+          query,
+          source: "google-news",
+          results: news,
+          note: `${note} Google 뉴스 목록으로 대체합니다 — 제목·언론사·발행 시각이 실려 있습니다. 기사 본문은 browser.fetch로 여세요.`,
+        };
+      }
+    } catch {
+      // an encyclopedia is still worth asking
+    }
   }
   try {
     const wiki = await wikipediaResults(query, bases.wikipedia);
@@ -177,7 +298,7 @@ export async function webSearch(query: string, bases: SearchBases = DEFAULT_BASE
   } catch {
     // the engine is the only one left to report on
   }
-  return blocked
+  return refused
     ? { query, blocked: true, results: [], note: `${note} 잠시 후 다시 시도하거나, 주소를 알고 있다면 browser.fetch로 직접 여세요.` }
     : { query, results: [], note: `${note} browser.fetch로 직접 URL을 열어보세요.` };
 }

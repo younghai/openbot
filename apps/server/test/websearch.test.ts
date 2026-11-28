@@ -41,16 +41,41 @@ const WIKI_OK = {
   },
 };
 
-let ddgMode: "ok" | "blocked" | "empty" = "blocked";
+let ddgMode: "ok" | "blocked" | "empty" | "down" = "blocked";
 let wikiMode: "ok" | "down" = "ok";
 // Wikipedia answers only once the query is exactly this, like an engine that matches every word
 let wikiAnswersOnly: string | null = null;
+// or with a different page set per exact query
+let wikiReplies: Record<string, object> | null = null;
+let newsMode: "ok" | "down" = "ok";
+
+// what Wikipedia ranks first for a model's "subject, then what to do with it" query (measured
+// 2026-11-28: "Communication protocol" and "Real-Time Object-Oriented Modeling")
+const WIKI_OFF_SUBJECT = {
+  query: {
+    pages: {
+      "21": { index: 1, title: "Communication protocol", extract: "A communication protocol is a system of rules for exchanging messages.", fullurl: "https://en.wikipedia.org/wiki/Communication_protocol" },
+      "22": { index: 2, title: "Summary", extract: "A summary is a short account of something longer.", fullurl: "https://en.wikipedia.org/wiki/Summary" },
+    },
+  },
+};
+
+const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000);
+// the shape of Google News' search feed (trimmed)
+const NEWS_RSS = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>"AI news" - Google News</title>
+<item><title>AI labs sitting on &quot;bombshell&quot; revelations</title><link>https://news.google.com/rss/articles/CBMi1?oc=5</link><guid isPermalink="true">https://news.google.com/rss/articles/CBMi1?oc=5</guid><pubDate>${new Date(Date.now() - 3 * 3_600_000).toUTCString()}</pubDate><description>&lt;a href="https://news.google.com/rss/articles/CBMi1"&gt;AI labs&lt;/a&gt;</description><source url="https://www.example.com">Example News</source></item>
+<item><title>German software firm SAP is reportedly cutting jobs</title><link>https://news.google.com/rss/articles/CBMi2?oc=5</link><pubDate>${threeDaysAgo.toUTCString()}</pubDate><source url="https://www.example.de">Beispiel Zeitung</source></item>
+<item><title>No link in this one</title><pubDate>${threeDaysAgo.toUTCString()}</pubDate></item>
+</channel></rss>`;
+
 const asked: string[] = [];
 const wikiAsks: string[] = [];
+const newsAsks: string[] = [];
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://local");
   asked.push(url.pathname);
   if (url.pathname === "/ddg/html/") {
+    if (ddgMode === "down") { req.socket.destroy(); return; } // the connection itself fails
     if (ddgMode === "ok") { res.writeHead(200, { "content-type": "text/html" }); res.end(DDG_OK); return; }
     // the real page comes with 202, which fetch counts as ok
     res.writeHead(ddgMode === "blocked" ? 202 : 200, { "content-type": "text/html" });
@@ -61,8 +86,16 @@ const server = http.createServer((req, res) => {
     if (wikiMode === "down") { res.writeHead(500); res.end("nope"); return; }
     const search = url.searchParams.get("gsrsearch") ?? "";
     wikiAsks.push(search);
+    const reply = wikiReplies ? wikiReplies[search] ?? { batchcomplete: "" } : wikiAnswersOnly === null || search === wikiAnswersOnly ? WIKI_OK : { batchcomplete: "" };
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(wikiAnswersOnly === null || search === wikiAnswersOnly ? WIKI_OK : { batchcomplete: "" }));
+    res.end(JSON.stringify(reply));
+    return;
+  }
+  if (url.pathname === "/news/rss/search") {
+    if (newsMode === "down") { res.writeHead(500); res.end("nope"); return; }
+    newsAsks.push(`${url.searchParams.get("q")}|${url.searchParams.get("hl")}`);
+    res.writeHead(200, { "content-type": "application/rss+xml" });
+    res.end(NEWS_RSS);
     return;
   }
   res.writeHead(404); res.end();
@@ -73,10 +106,10 @@ let bases: SearchBases;
 beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  bases = { duckduckgo: `${origin}/ddg/html/`, wikipedia: (lang) => `${origin}/${lang}/w/api.php` };
+  bases = { duckduckgo: `${origin}/ddg/html/`, wikipedia: (lang) => `${origin}/${lang}/w/api.php`, news: () => `${origin}/news/rss/search` };
 });
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
-beforeEach(() => { asked.length = 0; wikiAsks.length = 0; ddgMode = "blocked"; wikiMode = "ok"; wikiAnswersOnly = null; });
+beforeEach(() => { asked.length = 0; wikiAsks.length = 0; newsAsks.length = 0; ddgMode = "blocked"; wikiMode = "ok"; wikiAnswersOnly = null; wikiReplies = null; newsMode = "ok"; });
 
 // The engine is asked through fetch first and then through the system curl; a no-result first
 // pass only counts once curl has answered too, so those cases need the binary.
@@ -125,6 +158,18 @@ needsCurl("webSearch when DuckDuckGo gives nothing", () => {
     expect(out.note).toMatch(/검색어를 바꿔 다시 호출해도/);
   });
 
+  // 회귀: 실제 엔진에서 curl이 실패(시간 초과)하자 검색 전체가 오류로 끝났고, 답해 줄 수 있는 다른
+  // 출처들은 묻지도 않았다. 답이 없다는 것도 결과가 없다는 것이다.
+  it("falls back to Wikipedia when the connection to DuckDuckGo fails outright", async () => {
+    ddgMode = "down";
+    const out = await webSearch("model context protocol", bases);
+    expect(out.source).toBe("wikipedia");
+    if (out.source !== "wikipedia") return;
+    expect(out.results.map((r) => r.title)).toEqual(["Model Context Protocol", "Agent2Agent"]);
+    expect(out.note).toMatch(/연결하지 못했습니다/);
+    expect(asked.filter((p) => p.endsWith("/w/api.php"))).toHaveLength(1);
+  });
+
   it("does not call an empty answer a block", async () => {
     ddgMode = "empty";
     wikiMode = "down";
@@ -148,5 +193,74 @@ needsCurl("webSearch when DuckDuckGo gives nothing", () => {
     const out = await webSearch("a bb ccc dddd eeee ffff gggg hhhh iiii", bases);
     expect(wikiAsks).toHaveLength(5);
     expect(out).toMatchObject({ blocked: true, results: [] });
+  });
+
+  // Something coming back is not the right thing coming back. A model writes "subject, then what
+  // to do with it", Wikipedia ranks articles about the last words, and the first hit for
+  // "Model Context Protocol definition summary" was "Communication protocol" — the model concluded
+  // the protocol had no definition (measured with qwen2.5:14b).
+  it("asks again without the sentence's tail when the first hit does not name the subject, and puts the subject first", async () => {
+    wikiReplies = {
+      "Model Context Protocol definition summary": WIKI_OFF_SUBJECT,
+      "Model Context Protocol definition": WIKI_OFF_SUBJECT,
+      "Model Context Protocol": WIKI_OK,
+    };
+    const out = await webSearch("Model Context Protocol definition summary", bases);
+    expect(out.source).toBe("wikipedia");
+    if (out.source !== "wikipedia") return;
+    expect(wikiAsks).toEqual(["Model Context Protocol definition summary", "Model Context Protocol definition", "Model Context Protocol"]);
+    expect(out.results.map((r) => r.title)).toEqual(["Model Context Protocol", "Communication protocol", "Agent2Agent", "Summary"]);
+    expect(out.results[0]).toMatchObject({ url: "https://en.wikipedia.org/wiki/Model_Context_Protocol" });
+  });
+
+  it("asks once when the first hit names the query", async () => {
+    const out = await webSearch("Model Context Protocol", bases);
+    expect(out.source).toBe("wikipedia");
+    expect(wikiAsks).toEqual(["Model Context Protocol"]);
+  });
+
+  it("stops shedding the tail after the same bounded number of tries", async () => {
+    const out = await webSearch("alpha beta gamma delta epsilon zeta", bases);
+    expect(wikiAsks).toEqual(["alpha beta gamma delta epsilon zeta", "alpha beta gamma delta epsilon", "alpha beta gamma delta", "alpha beta gamma", "alpha beta"]);
+    expect(out.source).toBe("wikipedia");
+  });
+
+  it("reads a Korean particle as part of the sentence, not of the word", async () => {
+    wikiReplies = { "대한민국 대통령은": { query: { pages: { "1": { index: 1, title: "대한민국의 대통령", extract: "대한민국의 대통령은 행정부의 수반이다.", fullurl: "https://ko.wikipedia.org/wiki/대한민국의_대통령" } } } } };
+    const out = await webSearch("대한민국 대통령은", bases);
+    expect(out.results[0]?.title).toBe("대한민국의 대통령");
+    expect(wikiAsks).toEqual(["대한민국 대통령은"]);
+  });
+
+  // From an address DuckDuckGo had blocked, a news question could only reach an encyclopedia.
+  it("answers a news question from the news feed, with publisher and time, without asking the encyclopedia", async () => {
+    const out = await webSearch("AI 오늘 뉴스", bases);
+    expect(out.source).toBe("google-news");
+    if (out.source !== "google-news") return;
+    expect(newsAsks).toEqual(["AI 오늘 뉴스|ko"]);
+    expect(out.results).toHaveLength(2);
+    expect(out.results[0]).toMatchObject({ title: 'AI labs sitting on "bombshell" revelations', url: "https://news.google.com/rss/articles/CBMi1?oc=5" });
+    expect(out.results[0].snippet).toMatch(/^Example News · \d+시간 전$/);
+    expect(out.results[1].snippet).toBe(`Beispiel Zeitung · ${threeDaysAgo.toISOString().slice(0, 10)}`);
+    expect(asked.some((p) => p.endsWith("/w/api.php"))).toBe(false);
+    expect(out.note).toMatch(/Google 뉴스/);
+  });
+
+  it("asks the English edition of the news feed for a query without Hangul", async () => {
+    await webSearch("latest AI news", bases);
+    expect(newsAsks).toEqual(["latest AI news|en-US"]);
+  });
+
+  it("falls back to the encyclopedia when the news feed cannot be reached", async () => {
+    newsMode = "down";
+    const out = await webSearch("AI news", bases);
+    expect(out.source).toBe("wikipedia");
+  });
+
+  it("does not ask the news feed for a question that is not about news, nor when DuckDuckGo answered", async () => {
+    await webSearch("model context protocol", bases);
+    ddgMode = "ok";
+    await webSearch("AI news", bases);
+    expect(newsAsks).toEqual([]);
   });
 });

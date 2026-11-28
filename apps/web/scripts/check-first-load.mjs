@@ -6,11 +6,12 @@
 //
 // The budget sits close to the real size on purpose. At 120 kB it let a static import of
 // remark-gfm add 16 kB to the first load without a word.
+// The pages after the first screen load when opened: with them in the entry it was 83 kB.
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 
-const BUDGET_KB = 90;
+const BUDGET_KB = 80;
 const dist = path.resolve(import.meta.dirname, "..", "dist");
 const html = fs.readFileSync(path.join(dist, "index.html"), "utf8");
 const entry = /<script type="module" crossorigin src="\/assets\/([^"]+)"/.exec(html)?.[1];

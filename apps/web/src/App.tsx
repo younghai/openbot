@@ -3,20 +3,26 @@ import { api, authToken, friendlyMessage, UnauthorizedError } from "./api";
 import { subscribe } from "./ws";
 import type { Bootstrap, BotTemplate, NotificationRow } from "./types";
 import { ChatView } from "./components/ChatView";
-import { Channels } from "./components/Channels";
-import { Computers } from "./components/Computers";
-import { Routines } from "./components/Routines";
-import { ToolSources } from "./components/ToolSources";
-import { Settings } from "./components/Settings";
-import { AuditLog } from "./components/AuditLog";
-import { Inbox } from "./components/Inbox";
-import { Board } from "./components/Board";
-import { Dashboard } from "./components/Dashboard";
-import { Files } from "./components/Files";
-import { Wizard } from "./components/Wizard";
-import { SearchModal } from "./components/SearchModal";
 import { Welcome } from "./components/Welcome";
 import { prefetchOpenUI } from "./components/Markdown";
+
+/**
+ * The pages nobody opens first. The entry keeps what the first screen is — a conversation, or the
+ * page that makes the first bot — and each other page arrives in its own chunk on the way there.
+ * Eager, they were 83 kB (gzip) before the last of the settings pages had been written.
+ */
+const Channels = React.lazy(() => import("./components/Channels").then((m) => ({ default: m.Channels })));
+const Computers = React.lazy(() => import("./components/Computers").then((m) => ({ default: m.Computers })));
+const Routines = React.lazy(() => import("./components/Routines").then((m) => ({ default: m.Routines })));
+const ToolSources = React.lazy(() => import("./components/ToolSources").then((m) => ({ default: m.ToolSources })));
+const Settings = React.lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
+const AuditLog = React.lazy(() => import("./components/AuditLog").then((m) => ({ default: m.AuditLog })));
+const Inbox = React.lazy(() => import("./components/Inbox").then((m) => ({ default: m.Inbox })));
+const Board = React.lazy(() => import("./components/Board").then((m) => ({ default: m.Board })));
+const Dashboard = React.lazy(() => import("./components/Dashboard").then((m) => ({ default: m.Dashboard })));
+const Files = React.lazy(() => import("./components/Files").then((m) => ({ default: m.Files })));
+const Wizard = React.lazy(() => import("./components/Wizard").then((m) => ({ default: m.Wizard })));
+const SearchModal = React.lazy(() => import("./components/SearchModal").then((m) => ({ default: m.SearchModal })));
 
 export type Page =
   | { kind: "chat"; conversationId: string; draft?: string }
@@ -226,12 +232,15 @@ export function App(): JSX.Element {
       <div className="aurora" />
       <div className="app">
       {boot.bots.length === 0 && !wizardDone && (
+        <React.Suspense fallback={null}>
         <Wizard
           onDone={(conversationId) => { localStorage.setItem("openbotWizardDone", "1"); setWizardDone(true); refresh(); setPage({ kind: "chat", conversationId }); }}
           onSkip={() => { localStorage.setItem("openbotWizardDone", "1"); setWizardDone(true); setAdminOpen(true); setPage({ kind: "settings" }); }}
         />
+        </React.Suspense>
       )}
       {searchOpen && (
+        <React.Suspense fallback={null}>
         <SearchModal
           onClose={() => setSearchOpen(false)}
           onOpenChat={(id) => { setPage({ kind: "chat", conversationId: id }); setSearchOpen(false); }}
@@ -241,6 +250,7 @@ export function App(): JSX.Element {
           }}
           onOpenBoard={() => { setPage({ kind: "board" }); setSearchOpen(false); }}
         />
+        </React.Suspense>
       )}
       <button className="nav-toggle" aria-label="메뉴" onClick={() => setNavOpen(true)}>☰</button>
       {navOpen && <div className="nav-backdrop" onClick={() => setNavOpen(false)} />}
@@ -400,6 +410,7 @@ export function App(): JSX.Element {
 
       <ErrorToast />
       <main className="main">
+        <React.Suspense fallback={<div className="page muted">불러오는 중…</div>}>
         {page.kind === "chat" && goneConversationId !== page.conversationId && <ChatView key={page.conversationId} conversationId={page.conversationId} draft={page.draft} boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
         {page.kind === "channels" && <Channels boot={boot} refresh={refresh} onOpen={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "board" && <Board boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
@@ -414,6 +425,7 @@ export function App(): JSX.Element {
         {page.kind === "sources" && <ToolSources boot={boot} refresh={refresh} />}
         {page.kind === "settings" && <Settings boot={boot} refresh={refresh} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "audit" && <AuditLog boot={boot} onMakeBot={() => setPage({ kind: "welcome" })} />}
+        </React.Suspense>
       </main>
       </div>
     </>

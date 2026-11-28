@@ -88,6 +88,14 @@ const server = serve(
   }
 });
 
+// The desktop shell starts this server and holds one end of a pipe to it. When the shell goes —
+// crashed or killed — that end closes, and the server goes with it. It used to be left running on
+// its port with nothing owning it, and the next launch of the shell attached to that one.
+if (process.env.OPENBOT_EXIT_WITH_PARENT === "1") {
+  process.stdin.resume();
+  process.stdin.on("end", () => process.exit(0));
+}
+
 server.on("upgrade", handleUpgrade);
 
 function seedExampleSkill(): void {

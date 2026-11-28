@@ -1,3 +1,4 @@
+import type { TeamPreview } from "./components/TeamSection";
 import type { Approval, AuditRow, Bootstrap, BotTemplate, CatalogEntry, Checkpoint, FileEntry, Job, Memory, Message, ModelPreset, NotificationRow, PolicyPreset, PresetModel, Prompt, SearchResults, Stats, Task, TtsProvider, UsageCap } from "./types";
 
 /** 저장된 접근 토큰 (서버 OPENBOT_AUTH_TOKEN 설정 시 필요) */
@@ -172,12 +173,16 @@ export const api = {
   botTemplates: () => req<BotTemplate[]>("/bot-templates"),
   createFromTemplate: (templateId: string, name?: string) =>
     req<{ id: string; conversationId: string; name: string; routines: number }>(`/bot-templates/${templateId}/create`, { method: "POST", body: JSON.stringify({ name }) }),
+  /** The team as one Markdown file. Its status is checked: unread, a refused request came back as the file. */
   exportTeam: async (): Promise<string> => {
     const res = await fetch("/api/teams/export", { headers: authHeaders() });
+    if (res.status === 401) throw new UnauthorizedError("접근 토큰이 필요합니다");
+    if (!res.ok) throw new ApiError(friendlyMessage(`HTTP ${res.status}: ${(await res.text()).slice(0, 400)}`), res.status);
     return res.text();
   },
+  /** dryRun describes the file and makes nothing; otherwise it imports and counts what it made. */
   importTeam: (markdown: string, dryRun = false) =>
-    req<{ preview?: unknown; imported?: { bots: number; channels: number; routines: number } }>("/teams/import", { method: "POST", body: JSON.stringify({ markdown, dryRun }) }),
+    req<{ preview: TeamPreview; note: string } | { imported: { bots: number; channels: number; routines: number } }>("/teams/import", { method: "POST", body: JSON.stringify({ markdown, dryRun }) }),
   duplicateBot: (id: string) => req<{ id: string; name: string; conversationId: string }>(`/bots/${id}/duplicate`, { method: "POST" }),
   usageCaps: () => req<UsageCap[]>("/usage-caps"),
   putUsageCap: (botId: string, body: { dailyTokenCap?: number | null; monthlyTokenCap?: number | null; enabled?: boolean }) =>

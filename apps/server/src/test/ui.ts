@@ -597,6 +597,51 @@ try {
     await s.ctx.close();
   }
 
+  // ------------------------------------------------------------ the team as a file: save it, look at it, bring it back
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    const count = async () => (await api("/api/bootstrap")).body as { bots: unknown[]; conversations: { kind: string }[] };
+    const before = await count();
+    const sidebarBots = () => page.evaluate(() => {
+      const title = [...document.querySelectorAll<HTMLElement>(".side-title")].find((t) => t.innerText.trim() === "봇");
+      return [...(title?.parentElement?.querySelectorAll<HTMLElement>(":scope > button.side-item .side-name") ?? [])].filter((e) => !e.innerText.includes("새 봇")).length;
+    });
+    const listedBefore = await sidebarBots();
+    await openSide(page, "⚙️ 설정");
+    const heading = page.locator("h2", { hasText: "팀 내보내기·가져오기" });
+    await heading.scrollIntoViewIfNeeded();
+    const says = (await heading.locator("xpath=following-sibling::div[1]").innerText()).replace(/\s+/g, " ");
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: 10_000 }), page.locator("button", { hasText: "파일로 저장" }).click()]);
+    const file = await download.path();
+    const markdown = file ? fs.readFileSync(file, "utf8") : "";
+    const name = download.suggestedFilename();
+    const box = page.locator(".card", { has: page.locator("h3", { hasText: "가져오기" }) }).locator("textarea");
+    await box.fill(markdown);
+    await page.locator("button", { hasText: "미리 보기" }).click();
+    const looked = await waitFor(async () => (await page.locator('[role=status]', { hasText: "봇 " }).count()) === 1, 10_000, "the file is described");
+    const described = (await page.locator('[role=status]', { hasText: "봇 " }).innerText()).replace(/\s+/g, " ");
+    const warned = (await page.locator('[role=alert]', { hasText: "같은 이름의 봇이 이미 있습니다" }).count()) === 1;
+    // nothing is made by looking
+    const untouched = (await count()).bots.length === before.bots.length;
+    await page.locator("button", { hasText: "가져오기" }).click();
+    const done = await waitFor(async () => (await page.locator('[role=status]', { hasText: "가져왔습니다" }).count()) === 1, 10_000, "imported");
+    await sleep(600);
+    const after = await count();
+    record("the team can be saved as a file from the settings page — it names the server's bots",
+      says.includes(`봇 ${before.bots.length}`) && /^openbot-team-\d{4}-\d{2}-\d{2}\.md$/.test(name)
+        && (markdown.match(/^## 🤖 /gm) ?? []).length === before.bots.length && !/sk-[A-Za-z0-9_-]{20,}/.test(markdown),
+      `the page says "${says}" | file "${name}", ${(markdown.length / 1024).toFixed(1)} kB, ${((markdown.match(/^## 🤖 /gm) ?? []).length)} bots in it | no key in it=${!/sk-[A-Za-z0-9_-]{20,}/.test(markdown)}`);
+    record("a pasted file is described before anything is made, and says which names are already taken",
+      looked && new RegExp(`봇 ${before.bots.length}개`).test(described) && warned && untouched,
+      `described="${described.slice(0, 110)}" | warning about existing names=${warned} | nothing made by looking=${untouched}`);
+    record("bringing it in makes the team a second time, and the list shows it", done && after.bots.length === before.bots.length * 2 && (await sidebarBots()) === listedBefore * 2,
+      `bots ${before.bots.length} → ${after.bots.length}, in the list ${listedBefore} → ${await sidebarBots()}`);
+    record("team file: no console, page or HTTP errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
+    await s.ctx.close();
+  }
+
   // ------------------------------------------------------------ access token
   const TOKEN = "ui-gate-token";
   await stopServer();

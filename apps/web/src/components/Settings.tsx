@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api, friendlyMessage } from "../api";
 import type { Bootstrap, ModelPreset, PresetModel, Prompt, TtsProvider } from "../types";
+import { TeamSection } from "./TeamSection";
 
 export function Settings({ boot, refresh, onMakeBot }: { boot: Bootstrap; refresh: () => void; onMakeBot?: () => void }): JSX.Element {
   return (
@@ -33,6 +34,7 @@ export function Settings({ boot, refresh, onMakeBot }: { boot: Bootstrap; refres
         </div>
       ))}
       <SkillProposalsSection refresh={refresh} />
+      <TeamSection boot={boot} refresh={refresh} />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 # OpenBot — 셀프호스팅 AI 팀원 플랫폼
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-82%20E2E%20%2B%2051%20unit-brightgreen)](#검증)
+[![tests](https://img.shields.io/badge/tests-83%20E2E%20%2B%2051%20unit-brightgreen)](#검증)
 
 **A self-hosted bot platform — your own Grok Bot alternative.** 텔레그램·디스코드·슬랙·이메일·전화로 연결되는 AI 팀원을 내 머신에서 운영하세요. API 키 없이 시작하고, Ollama로 완전 로컬로 돌리거나, OpenAI/Anthropic 키를 가져와 쓸 수 있습니다.
 
@@ -89,7 +89,7 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 
 ### 팀·이식
 
-- `GET /api/teams/export`가 봇·채널·루틴을 Markdown+YAML로 내보냄(시크릿 자동 제거). dryRun 리뷰 후 원클릭 import — 커뮤니티 공유 형식
+- 봇·채널(누가 답할지 포함)·루틴(실행 방식·목표 포함)을 Markdown+YAML 한 파일로 내보냄(비밀 키 자동 제거). 설정 → **팀 내보내기·가져오기**에서 파일로 저장하고, 붙여넣은 내용을 미리 보기로 확인한 뒤 가져옵니다 — 커뮤니티 공유 형식. 가져온 봇은 그 서버의 전체 도구 정책을 따릅니다
 - 대시보드: 만족도, 도구 사용 패턴, 모델별 토큰, 채널 상태, `VACUUM INTO` 백업(10개 유지)
 
 ### 데스크톱 (Tauri v2, Rust)
@@ -115,9 +115,9 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 
 ## 검증
 
-- **E2E 매트릭스 82항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함
+- **E2E 매트릭스 83항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함
 - **유닛테스트 51건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정, 웹 의존성 단일 부본
-- **UI 게이트 34항목** (`pnpm test:ui`, 빌드 포함 약 45초): Chromium으로 실제 화면을 돌립니다 — 첫 실행 마법사와 봇이 없을 때의 첫 화면, 마크다운·차트 카드, 모든 사이드바 페이지, 앱을 여는 위치, 작업 보드 링크, 실패한 작업의 이유, 접근 토큰 로그인, 폰 폭, 한 턴이 인스턴스 상태를 다시 요청하지 않는 것. 네트워크 없이 mock 모델로만 돕니다
+- **UI 게이트 38항목** (`pnpm test:ui`, 빌드 포함 약 45초): Chromium으로 실제 화면을 돌립니다 — 첫 실행 마법사와 봇이 없을 때의 첫 화면, 마크다운·차트 카드, 모든 사이드바 페이지, 앱을 여는 위치, 작업 보드 링크, 실패한 작업의 이유, 접근 토큰 로그인, 폰 폭, 한 턴이 인스턴스 상태를 다시 요청하지 않는 것. 네트워크 없이 mock 모델로만 돕니다
 - 실모델 E2E(qwen3.5:4b): 스트리밍 + 도구 호출 + 승인 + 텔레그램 게이트웨이
 - **첫 화면 JS 68kB(gzip)** — 첫 화면이 아닌 페이지(설정·감사 로그·대시보드·파일…)는 열릴 때 불러오고, 차트·마크다운 라이브러리(약 680kB gzip)는 앱이 뜬 뒤 대기 시간에 내려받습니다. 빌드가 첫 로딩 상한(80kB)을 검사해서 넘으면 실패합니다
 - 감사 원칙: **모든 행동은 실행 전에 결정되고 실행 후에 기록된다**
@@ -131,7 +131,6 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 
 ### 알려진 공백 (화면이 없어 쓸 수 없거나 미구현인 것)
 
-- **API만 있고 화면이 없는 기능** — 팀 내보내기·가져오기
 - **이메일은 발송만** — 수신(읽기)은 미구현
 
 ## 기여

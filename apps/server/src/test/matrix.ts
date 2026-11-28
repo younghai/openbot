@@ -1542,6 +1542,51 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `bad mode=${badMode.status} unknown tool=${unknownTool.status} | terminal set to ask → the workshop bot asks=${asksNow} | python set to allow → a default bot runs it unasked=${pyOutcome === "done" && !pyAsked} | locked with one tool changed: reads ${lockedState.current}, ${lockedState.overrides.length} override, the workshop bot still asks=${stillAsksUnderLocked} | taken back → ${back.body.mode}, explicit=${back.body.explicit} | after applying a preset: ${afterPreset.current}, ${afterPreset.overrides.length} overrides, terminal=${terminalRow?.mode}/${terminalRow?.explicit}`);
 }
 
+// 50. a team exported and imported again comes back the same
+{
+  const persona = "첫 줄\n\n둘째 줄: \"따옴표\", # 기호, 그리고 셋째 줄";
+  const b = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "왕복봇", emoji: "🛡", persona }) });
+  const ch = await api("/api/conversations", { method: "POST", body: JSON.stringify({ kind: "channel", title: "왕복 채널", botIds: [b.body.id] }) });
+  await api(`/api/conversations/${ch.body.id}`, { method: "PATCH", body: JSON.stringify({ responderMode: "lead", instructions: "짧게 답할 것" }) });
+  const rt = await api("/api/routines", { method: "POST", body: JSON.stringify({ botId: b.body.id, name: "왕복 루틴", cron: "0 9 * * *", prompt: "여러 줄\n프롬프트", mode: "report", goal: "보고가 끝나면 그만" }) });
+  const exported = await fetch(`${BASE}/api/teams/export`);
+  const text = await exported.text();
+  type Imported = { name: string; emoji: string; persona: string } ;
+  const dry = await api("/api/teams/import", { method: "POST", body: JSON.stringify({ markdown: text, dryRun: true }) });
+  type Preview = { preview: { name: string; bots: Imported[]; channels: { title: string; instructions: string; responderMode: string; members: string[] }[]; routines: { name: string; cron: string; prompt: string; mode: string; goal: string; botName: string }[] } };
+  const preview = (dry.body as Preview).preview;
+  const shown = preview.bots.find((x) => x.name === "왕복봇");
+  const shownChannel = preview.channels.find((x) => x.title === "왕복 채널");
+  const shownRoutine = preview.routines.find((x) => x.name === "왕복 루틴");
+  const botsBefore = ((await api("/api/bootstrap")).body as { bots: unknown[] }).bots.length;
+  const imported = await api("/api/teams/import", { method: "POST", body: JSON.stringify({ markdown: text, dryRun: false }) });
+  const after = (await api("/api/bootstrap")).body as { bots: { name: string; emoji: string; persona: string; policy_preset: string | null }[]; conversations: { kind: string; title: string | null; responder_mode?: string; instructions?: string | null }[]; routines: { name: string; mode: string; goal: string | null; prompt: string }[] };
+  // counted, not "found": the first version of this check matched the original and passed while
+  // the copy's name came back with the export's ⏰ marker still on it
+  const copies = after.bots.filter((x) => x.name === "왕복봇");
+  const copyChannels = after.conversations.filter((x) => x.kind === "channel" && x.title === "왕복 채널");
+  const copyRoutines = after.routines.filter((x) => x.name === "왕복 루틴");
+  const marked = after.routines.filter((x) => x.name.startsWith("⏰")).length;
+  const [copy] = copies.slice(-1);
+  const [copyChannel] = copyChannels.slice(-1);
+  const [copyRoutine] = copyRoutines.slice(-1);
+  const same =
+    shown?.emoji === "🛡" && shown?.name === "왕복봇" && shown?.persona === persona
+    && shownChannel?.responderMode === "lead" && shownChannel?.instructions === "짧게 답할 것" && shownChannel?.members[0] === "왕복봇"
+    && shownRoutine?.mode === "report" && shownRoutine?.goal === "보고가 끝나면 그만" && shownRoutine?.prompt === "여러 줄\n프롬프트"
+    && imported.status === 201 && copies.length === 2 && copyChannels.length === 2 && copyRoutines.length === 2 && marked === 0
+    && copy?.emoji === "🛡" && copy?.persona === persona && (copy?.policy_preset ?? null) === null
+    && copyChannel?.responder_mode === "lead" && copyChannel?.instructions === "짧게 답할 것"
+    && copyRoutine?.mode === "report" && copyRoutine?.goal === "보고가 끝나면 그만" && copyRoutine?.prompt === "여러 줄\n프롬프트";
+  // the text itself keeps a secret from leaving
+  await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "비밀봇", emoji: "🤫", persona: "key sk-" + "a".repeat(30) }) });
+  const again = await (await fetch(`${BASE}/api/teams/export`)).text();
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("a team exported and imported again comes back the same",
+    exported.status === 200 && rt.status === 201 && same && /REDACTED/.test(again) && !again.includes("sk-" + "a".repeat(30)),
+    `export=${exported.status} | preview: ${shown?.emoji} ${shown?.name}, persona intact=${shown?.persona === persona}, channel ${shownChannel?.responderMode}, routine ${shownRoutine?.mode}/${shownRoutine?.goal} | imported=${imported.status}, bots named 왕복봇=${copies.length}, channels=${copyChannels.length}, routines named 왕복 루틴=${copyRoutines.length} (none with the ⏰ marker=${marked === 0}), copy ${copy?.emoji} "${copy?.name}" persona intact=${copy?.persona === persona}, channel ${copyChannel?.responder_mode}, routine ${copyRoutine?.mode}/${copyRoutine?.goal} | a key in a persona is redacted=${/REDACTED/.test(again)}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

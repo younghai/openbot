@@ -110,6 +110,10 @@ export const api = {
     req<{ id: string }>("/conversations", { method: "POST", body: JSON.stringify(body) }),
   patchChannelMembers: (id: string, botIds: string[]) =>
     req<{ ok: boolean; members: number }>(`/conversations/${id}/members`, { method: "PATCH", body: JSON.stringify({ botIds }) }),
+  patchConversation: (id: string, body: { title?: string | null; responderMode?: "all" | "lead" | "auto"; instructions?: string | null }) =>
+    req<{ ok: boolean; error?: string }>(`/conversations/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  /** removes a channel; empties a direct conversation and keeps it */
+  deleteConversation: (id: string) => req<{ ok: boolean; removed?: boolean }>(`/conversations/${id}`, { method: "DELETE" }),
   messages: (conversationId: string) => req<Message[]>(`/conversations/${conversationId}/messages`),
   sendMessage: (conversationId: string, content: string, attachments?: { path: string; name?: string; contentType?: string }[]) =>
     req<{ jobId: string }>(`/conversations/${conversationId}/messages`, { method: "POST", body: JSON.stringify({ content, attachments }) }),

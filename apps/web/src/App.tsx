@@ -86,6 +86,17 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (page.kind === "chat") localStorage.setItem(LAST_CHAT_KEY, page.conversationId);
   }, [page]);
+  // The conversation that is open can stop existing — a channel deleted here or in another
+  // window. Its view cannot stay: the app goes where it goes on opening. Judged when the list
+  // arrives, not when the page changes: a conversation just made is opened before the list that
+  // will contain it has loaded (measured: a new channel bounced back to the first bot).
+  const [goneConversationId, setGoneConversationId] = useState("");
+  useEffect(() => {
+    if (page.kind !== "chat" || boot === null || boot.conversations.some((c) => c.id === page.conversationId)) return;
+    setGoneConversationId(page.conversationId);
+    setPage(landingPage(boot));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boot]);
 
   const loadNotifications = useCallback(() => {
     api.notifications().then(setNotifications).catch(() => undefined);
@@ -127,7 +138,8 @@ export function App(): JSX.Element {
       if (event.type === "notification.new") loadNotifications();
       // names, routines and skill proposals change from the server's side; without this the
       // screen kept the old value until something else happened to reload it
-      if (["conversation.renamed", "routine.completed", "trigger.fired", "skill.proposed", "skill.approved", "skill.rejected"].includes(event.type)) refresh();
+      // a channel deleted in another window leaves the list (and its own view, see below)
+      if (["conversation.renamed", "conversation.deleted", "routine.completed", "trigger.fired", "skill.proposed", "skill.approved", "skill.rejected"].includes(event.type)) refresh();
     });
   }, [accepted, refresh, loadNotifications]);
 
@@ -388,7 +400,7 @@ export function App(): JSX.Element {
 
       <ErrorToast />
       <main className="main">
-        {page.kind === "chat" && <ChatView key={page.conversationId} conversationId={page.conversationId} draft={page.draft} boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
+        {page.kind === "chat" && goneConversationId !== page.conversationId && <ChatView key={page.conversationId} conversationId={page.conversationId} draft={page.draft} boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onOpenSettings={() => { setAdminOpen(true); setPage({ kind: "settings" }); }} />}
         {page.kind === "channels" && <Channels boot={boot} refresh={refresh} onOpen={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "board" && <Board boot={boot} refresh={refresh} onOpenChat={(id) => setPage({ kind: "chat", conversationId: id })} onMakeBot={() => setPage({ kind: "welcome" })} />}
         {page.kind === "welcome" && (

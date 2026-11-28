@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { api } from "../api";
 import type { Bootstrap } from "../types";
 import { NeedsBot } from "./Welcome";
+import { ChannelSettings } from "./ConversationActions";
 
 export function Channels({
   boot,
@@ -85,62 +86,19 @@ function ChannelCard({
   refresh: () => void;
   onOpen: (id: string) => void;
 }): JSX.Element {
-  const [editing, setEditing] = useState(false);
-  const [selected, setSelected] = useState<string[]>(
-    boot.channelMembers.filter((m) => m.conversation_id === channel.id).map((m) => m.bot_id)
-  );
+  const [settings, setSettings] = useState(false);
   const members = boot.channelMembers.filter((m) => m.conversation_id === channel.id).map((m) => boot.bots.find((b) => b.id === m.bot_id));
-
-  if (!editing) {
-    return (
-      <div className="card row">
-        <div>
-          <strong>#{channel.title}</strong>
-          <span className="muted">{members.filter(Boolean).map((b) => `${b!.emoji} ${b!.name}`).join(" · ")}</span>
-        </div>
-        <div className="row">
-          <button className="btn" onClick={() => setEditing(true)}>
-            멤버 편집
-          </button>
-          <button className="btn" onClick={() => onOpen(channel.id)}>
-            열기
-          </button>
-        </div>
-      </div>
-    );
-  }
   return (
-    <div className="card">
+    <div className="card row">
       <div>
-        <strong>#{channel.title}</strong> 멤버 선택
-      </div>
-      <div className="chips">
-        {boot.bots.map((b) => (
-          <button
-            key={b.id}
-            className={`chip ${selected.includes(b.id) ? "on" : ""}`}
-            onClick={() => setSelected((s) => (s.includes(b.id) ? s.filter((x) => x !== b.id) : [...s, b.id]))}
-          >
-            {b.emoji} {b.name}
-          </button>
-        ))}
+        <strong>#{channel.title}</strong>
+        <span className="muted">{members.filter(Boolean).map((b) => `${b!.emoji} ${b!.name}`).join(" · ")}</span>
       </div>
       <div className="row">
-        <button
-          className="btn primary"
-          disabled={selected.length === 0}
-          onClick={async () => {
-            await api.patchChannelMembers(channel.id, selected);
-            setEditing(false);
-            refresh();
-          }}
-        >
-          저장
-        </button>
-        <button className="btn" onClick={() => setEditing(false)}>
-          취소
-        </button>
+        <button className="btn" onClick={() => setSettings(true)}>설정</button>
+        <button className="btn" onClick={() => onOpen(channel.id)}>열기</button>
       </div>
+      {settings && <ChannelSettings conversation={channel} boot={boot} refresh={refresh} onClose={() => setSettings(false)} />}
     </div>
   );
 }

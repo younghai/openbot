@@ -1458,6 +1458,40 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
     `one turn (tool call + answer)=${usedAfterOneTurn} tokens (was 15 when only the last call counted) | negative cap=${invalid.status} | over a cap of 20 → ${blocked.outcome}: "${blocked.result.slice(0, 44)}" | under a cap of 100000 → ${allowed.outcome}, total ${end?.used_30d}`);
 }
 
+// 48. a channel can be renamed, told who answers, and removed; a direct conversation can be emptied
+{
+  const a = await newBot("ConvAlpha", "🅰️");
+  const b = await newBot("ConvBravo", "🅱️");
+  const ch = await api("/api/conversations", { method: "POST", body: JSON.stringify({ kind: "channel", title: "오피스", botIds: [a.body.id, b.body.id] }) });
+  const id = ch.body.id as string;
+  const badMode = await api(`/api/conversations/${id}`, { method: "PATCH", body: JSON.stringify({ responderMode: "everyone" }) });
+  const longTitle = await api(`/api/conversations/${id}`, { method: "PATCH", body: JSON.stringify({ title: "x".repeat(81) }) });
+  await api(`/api/conversations/${id}`, { method: "PATCH", body: JSON.stringify({ title: "배포팀", responderMode: "lead", instructions: "짧게" }) });
+  type Boot = { conversations: { id: string; title: string | null; responder_mode: string; instructions: string | null }[]; channelMembers: { conversation_id: string }[] };
+  const stored = ((await api("/api/bootstrap")).body as Boot).conversations.find((c) => c.id === id);
+  // "the first bot only": one message, one bot's answer (every member answers under the default)
+  const said = await api(`/api/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ content: "기억해: 채널 검사" }) });
+  await waitJobDone(said.body.jobId, 60_000);
+  const answers = (await messagesOf(id)).filter((m) => m.role === "assistant" && m.content).length;
+  await api(`/api/conversations/${id}`, { method: "DELETE" });
+  const after = (await api("/api/bootstrap")).body as Boot;
+  const toRemoved = await api(`/api/conversations/${id}/messages`, { method: "POST", body: JSON.stringify({ content: "누구 없어요?" }) });
+  // a direct conversation is the bot's place in the list: it stays, and loses what was said
+  const dm = await api(`/api/conversations/${a.body.conversationId}/messages`, { method: "POST", body: JSON.stringify({ content: "기억해: 지우기 전" }) });
+  await waitJobDone(dm.body.jobId, 60_000);
+  const beforeWipe = (await messagesOf(a.body.conversationId)).length;
+  const wiped = await api(`/api/conversations/${a.body.conversationId}`, { method: "DELETE" });
+  const afterWipe = (await messagesOf(a.body.conversationId)).length;
+  const stillListed = after.conversations.some((c) => c.id === a.body.conversationId);
+  await api(`/api/bots/${a.body.id}`, { method: "DELETE" });
+  await api(`/api/bots/${b.body.id}`, { method: "DELETE" });
+  record("a channel can be renamed, told who answers, and removed; a direct conversation can be emptied and keeps its place",
+    ch.status === 201 && badMode.status === 400 && longTitle.status === 400 && stored?.title === "배포팀" && stored?.responder_mode === "lead" && stored?.instructions === "짧게"
+      && answers === 1 && !after.conversations.some((c) => c.id === id) && !after.channelMembers.some((m) => m.conversation_id === id) && toRemoved.status === 404
+      && wiped.status === 200 && beforeWipe > 0 && afterWipe === 0 && stillListed,
+    `unknown mode=${badMode.status} 81-char name=${longTitle.status} | stored ${stored?.title}/${stored?.responder_mode}/${stored?.instructions} | answers under "first bot only"=${answers} | channel gone=${!after.conversations.some((c) => c.id === id)}, members gone=${!after.channelMembers.some((m) => m.conversation_id === id)}, writing to it=${toRemoved.status} | direct conversation messages ${beforeWipe}→${afterWipe}, still listed=${stillListed}`);
+}
+
 // ---------------------------------------------------------------- teardown + report
 
 async function teardown(code: number): Promise<never> {

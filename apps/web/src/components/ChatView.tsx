@@ -7,6 +7,7 @@ import { MemoryPanel } from "./MemoryPanel";
 import type { UiActionEvent } from "./GenUICard";
 import { LiveBrowserPanel } from "./LiveBrowserPanel";
 import { EditBotModal } from "./EditBotModal";
+import { ConversationActions } from "./ConversationActions";
 
 /**
  * A GenUI card is drawn only when the model calls ui.render, yet importing its library up front
@@ -281,6 +282,8 @@ export function ChatView({
       // the bot handed the browser to the person: the panel is where they do their part
       if (event.type === "takeover.started" && event.botId === bot?.id) { setTakeover(true); setLiveScreen(true); }
       if (event.type === "takeover.ended" && event.botId === bot?.id) setTakeover(false);
+      // emptied from another window: what is on screen is gone
+      if (event.type === "conversation.cleared" && event.conversationId === conversationId) { setFailure(null); setLiveTools([]); loadMessages(); }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId]);
@@ -451,7 +454,7 @@ export function ChatView({
   const approvalArgs = (() => {
     try { return pendingApproval ? (JSON.parse(pendingApproval.args ?? "{}") as Record<string, unknown>) : {}; } catch { return {}; }
   })();
-  const isDM = conv.kind !== "channel";
+  const isDM = conv?.kind !== "channel";
   const paused = bot?.status === "paused";
   // shown only for the permissive preset: the person should know this bot runs tools unasked
   const workshop = bot?.policy_preset === "workshop";
@@ -499,6 +502,7 @@ export function ChatView({
           {bot && <button className={`icon-btn call ${callMode ? "on" : ""}`} title="통화" onClick={toggleCall}>📞</button>}
           {bot && <button className={`icon-btn ${showMemory ? "on" : ""}`} title="메모리" onClick={() => setShowMemory(!showMemory)}>🧠</button>}
           {bot && <button className="icon-btn" title="봇 편집" onClick={() => setShowEdit(true)}>✏️</button>}
+          {conv && <ConversationActions conversation={conv} boot={boot} refresh={refresh} onCleared={loadMessages} />}
         </div>
       </header>
       {showEdit && bot && <EditBotModal boot={boot} bot={bot} onClose={() => setShowEdit(false)} refresh={refresh} onOpenChat={onOpenChat} />}

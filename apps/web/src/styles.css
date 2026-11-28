@@ -223,7 +223,11 @@ code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; font-si
    min-height:auto (its content height), so a long conversation grew the page past 100vh and
    scrolled the whole document — sidebar and header included — out of view. */
 .chat-page { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+/* Above the message list, below the modals (20). backdrop-filter makes the header a stacking
+   context of its own, so the "⋯" menu's z-index counted for nothing outside it: the menu was
+   painted, and every click on it landed on the messages underneath. */
 .chat-header {
+  position: relative; z-index: 1;
   display: flex; align-items: center; justify-content: space-between;
   padding: 12px 18px; border-bottom: 1px solid var(--border);
   background: var(--panel); backdrop-filter: blur(12px);
@@ -430,6 +434,16 @@ code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; font-si
 /* the scope tabs stay on one line; the selects take what is left */
 .files-tabs .btn { flex: none; white-space: nowrap; }
 .files-tabs select { flex: 1 1 220px; min-width: 0; width: auto; }
+
+/* "⋯" beside a conversation's title */
+.conv-actions { position: relative; display: inline-flex; }
+.conv-menu { position: absolute; right: 0; top: calc(100% + 8px); min-width: 280px; max-width: min(360px, 86vw); z-index: 40;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 6px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 2px; }
+.conv-menu > button { text-align: left; background: none; border: 0; color: var(--text); font: inherit; padding: 8px 10px; border-radius: 8px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.conv-menu > button:hover { background: var(--panel-2); }
+.conv-menu > button.danger { color: #f87171; }
+.conv-confirm { padding: 8px 10px; }
 
 /* hidden bots: collapsed row, and one line per bot once opened */
 .hidden-bot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 10px 6px 30px; }

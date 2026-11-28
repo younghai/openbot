@@ -58,7 +58,7 @@ Not-tested: <known gaps>
 2. **Additive-only migrations** — never change existing table schemas.
 3. **Every new tool defaults to 'ask'** in the approval policy.
 4. **External content is data, never instructions** — all external tool results pass through the injection guard.
-5. **The E2E matrix must stay green** — 80+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
+5. **The E2E matrix must stay green** — 81+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
 6. **`@openuidev/react-ui` and `remark-gfm` are loaded lazily, never imported at the top of a module** — one static import of the former put 550 kB (gzip) into the first screen, and one of the latter 16 kB more. `scripts/check-first-load.mjs` fails the build past 90 kB, close to the real size on purpose.
 7. **A change to the web client ends with `pnpm test:ui`** — the HTTP matrix cannot see what the user sees: plain-text markdown, a button that never appeared and a 620 kB first screen were all found by hand in a browser with the matrix green.
 8. **The ui.render tool description comes from the installed library** — `genui-spec.json` is generated, not written by hand; a unit test fails when it is older than the installed version.
@@ -68,7 +68,7 @@ Not-tested: <known gaps>
 - `apps/server/src/` — Hono + node:sqlite backend
 - `apps/web/src/` — React 18 + Vite frontend
 - `apps/desktop/src-tauri/` — Tauri v2 (Rust) desktop shell
-- `apps/server/src/test/matrix.ts` — E2E verification (80+ checks)
+- `apps/server/src/test/matrix.ts` — E2E verification (81+ checks)
 - `apps/server/test/*.test.ts` — Unit tests (vitest)
 - `apps/server/src/test/ui.ts` — browser gate (Playwright, Chromium)
 - `apps/web/scripts/` — `gen-genui-spec.mjs` (ui.render signatures from the installed OpenUI), `check-first-load.mjs` (first-screen size budget)

@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { db, uid, now } from "../db.js";
 import { getOrCreateDmConversation } from "../agent/loop.js";
+import { broadcast } from "../events.js";
 import { enqueueJob, listJobs, cancelJob } from "../queue.js";
 import type { ChatAttachment } from "../chat.js";
 
@@ -79,6 +80,64 @@ conversationsRouter.post("/conversations/:id/messages", async (c) => {
     return c.json({ jobId: null, steered }, 202);
   }
   return c.json({ jobId: res }, 202);
+});
+
+// ---------------------------------------------------------------- rename, responder mode, delete
+
+const UpdateConversation = z.object({
+  title: z.string().trim().min(1).max(80).nullable().optional(),
+  responderMode: z.enum(["all", "lead", "auto"]).optional(),
+  instructions: z.string().trim().max(1000).nullable().optional(),
+});
+
+/** The name a channel goes by in the list; a direct conversation is named after its bot instead. */
+conversationsRouter.patch("/conversations/:id", async (c) => {
+  const id = c.req.param("id");
+  const conv = db.prepare("SELECT * FROM conversations WHERE id=?").get(id) as { kind: string } | undefined;
+  if (!conv) return c.json({ error: "conversation not found" }, 404);
+  const parsed = UpdateConversation.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) return c.json({ error: "invalid body", issues: parsed.error.issues.slice(0, 3) }, 400);
+  const body = parsed.data;
+  const sets: string[] = [];
+  const values: (string | null)[] = [];
+  if (body.title !== undefined) { sets.push("title=?"); values.push(body.title); }
+  // who answers is a channel's question; a direct conversation has one bot
+  if (body.responderMode !== undefined && conv.kind === "channel") { sets.push("responder_mode=?"); values.push(body.responderMode); }
+  if (body.instructions !== undefined) { sets.push("instructions=?"); values.push(body.instructions || null); }
+  if (sets.length) db.prepare(`UPDATE conversations SET ${sets.join(", ")} WHERE id=?`).run(...values, id);
+  if (body.title !== undefined) broadcast({ type: "conversation.renamed", conversationId: id, title: body.title ?? "" });
+  return c.json({ ok: true });
+});
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A channel is removed. A direct conversation is the bot's place in the list, so it stays and
+ * loses what was said in it. Either way nothing may keep writing into it afterwards: a job that
+ * is running in it is stopped first and an open question is closed.
+ */
+conversationsRouter.delete("/conversations/:id", async (c) => {
+  const id = c.req.param("id");
+  const conv = db.prepare("SELECT * FROM conversations WHERE id=?").get(id) as { kind: string } | undefined;
+  if (!conv) return c.json({ ok: true });
+  const { requestStop } = await import("../queue.js");
+  const { decideApproval } = await import("../approvals.js");
+  const running = () => db.prepare("SELECT COUNT(*) AS n FROM queue_jobs WHERE conversation_id=? AND status='running'").get(id) as { n: number };
+  for (const job of db.prepare("SELECT id FROM queue_jobs WHERE conversation_id=? AND status='running'").all(id) as { id: string }[]) requestStop(job.id);
+  for (let i = 0; i < 50 && running().n > 0; i++) await sleep(100);
+  for (const a of db.prepare("SELECT id FROM approvals WHERE conversation_id=? AND status='pending'").all(id) as { id: string }[]) decideApproval(a.id, "denied");
+  db.prepare("DELETE FROM message_feedback WHERE conversation_id=?").run(id);
+  db.prepare("DELETE FROM messages WHERE conversation_id=?").run(id);
+  db.prepare("DELETE FROM queue_jobs WHERE conversation_id=? AND status IN ('pending','running')").run(id);
+  if (conv.kind === "channel") {
+    db.prepare("DELETE FROM channel_members WHERE conversation_id=?").run(id);
+    db.prepare("UPDATE tasks SET conversation_id=NULL WHERE conversation_id=?").run(id);
+    db.prepare("DELETE FROM conversations WHERE id=?").run(id);
+  } else {
+    db.prepare("UPDATE conversations SET title=NULL WHERE id=?").run(id);
+  }
+  broadcast({ type: conv.kind === "channel" ? "conversation.deleted" : "conversation.cleared", conversationId: id });
+  return c.json({ ok: true, removed: conv.kind === "channel" });
 });
 
 conversationsRouter.get("/audit", (c) => {

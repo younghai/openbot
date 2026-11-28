@@ -509,6 +509,58 @@ try {
     await api(`/api/providers/${provider.body.id}`, { method: "DELETE" });
   }
 
+  // ------------------------------------------------------------ the conversation itself: a channel's settings, its removal, clearing a direct one
+  {
+    const s = await session(browser);
+    const { page } = s;
+    await openApp(page);
+    const channelNames = () => page.evaluate(() => {
+      const title = [...document.querySelectorAll<HTMLElement>(".side-title")].find((t) => t.innerText.trim() === "채널");
+      return [...(title?.parentElement?.querySelectorAll<HTMLElement>(":scope > button.side-item .side-name") ?? [])].map((e) => e.innerText.trim());
+    });
+    type State = { conversations: { id: string; kind: string; title: string | null; responder_mode?: string }[] };
+    const state = async () => (await api("/api/bootstrap")).body as State;
+    await openSide(page, "+ 채널 만들기");
+    await page.locator("main input").first().fill("오피스");
+    await page.locator(".chip", { hasText: "문지기" }).first().click();
+    await page.locator(".chip", { hasText: "개인 비서 봇" }).click();
+    await page.locator("main button.btn.primary", { hasText: "채널 만들기" }).click();
+    const opened = await waitFor(async () => /# 오피스/.test(await title(page)), 10_000, "the new channel opens");
+    const id = (await state()).conversations.find((c) => c.kind === "channel" && c.title === "오피스")?.id ?? "";
+    await page.locator('button[title="채널 메뉴"]').click();
+    await page.locator(".conv-menu button", { hasText: "채널 설정" }).click();
+    await page.locator(".modal input").first().fill("배포팀");
+    await page.locator(".modal label", { hasText: "첫 번째 봇만" }).locator("input[type=radio]").check();
+    await page.locator(".modal .btn.primary", { hasText: "저장" }).click();
+    await waitFor(async () => (await page.locator(".modal [role=status]").count()) === 1, 5000, "saved");
+    const stored = (await state()).conversations.find((c) => c.id === id);
+    await page.locator(".modal .btn", { hasText: "닫기" }).click();
+    await sleep(700);
+    const renamed = /# 배포팀/.test(await title(page)) && (await channelNames()).includes("배포팀");
+    await page.locator('button[title="채널 메뉴"]').click();
+    await page.locator(".conv-menu button", { hasText: "채널 삭제" }).click();
+    await page.locator(".conv-menu button", { hasText: "삭제" }).click();
+    const gone = await waitFor(async () => !(await channelNames()).includes("배포팀"), 5000, "the channel leaves the list");
+    await sleep(600);
+    const removed = !(await state()).conversations.some((c) => c.id === id);
+    const movedOn = (await page.locator(".chat-page").count()) === 1 && !/#/.test(await title(page));
+    record("from its own header a channel gets a name and a way of deciding who answers, and can be removed", opened && stored?.title === "배포팀" && stored?.responder_mode === "lead" && renamed && gone && removed && movedOn,
+      `opens=${opened} | stored ${stored?.title}, ${stored?.responder_mode} | title and list show the new name=${renamed} | leaves the list=${gone}, gone from the server=${removed} | the app moves to a bot's conversation=${movedOn}`);
+    // a direct conversation is emptied from the same place and keeps the bot in the list
+    await page.locator(".sidebar .side-item", { hasText: "개인 비서 봇" }).first().click();
+    await sleep(800);
+    const had = await page.locator(".msg").count();
+    await page.locator('button[title="대화 메뉴"]').click();
+    await page.locator(".conv-menu button", { hasText: "기록 지우기" }).click();
+    await page.locator(".conv-menu button", { hasText: "지우기" }).click();
+    const emptied = await waitFor(async () => (await page.locator(".msg").count()) === 0, 5000, "messages gone");
+    await sleep(500);
+    const kept = (await page.locator(".sidebar .side-item", { hasText: "개인 비서 봇" }).count()) >= 1 && /개인 비서 봇/.test(await title(page));
+    record("a direct conversation can be emptied from its header, and the bot stays in the list", had > 0 && emptied && kept, `messages before=${had}, after=${await page.locator(".msg").count()} | bot still listed and open=${kept}`);
+    record("channel settings, removal and clearing: no console, page or HTTP errors", s.problems().length === 0, JSON.stringify(s.problems().slice(0, 3)));
+    await s.ctx.close();
+  }
+
   // ------------------------------------------------------------ access token
   const TOKEN = "ui-gate-token";
   await stopServer();

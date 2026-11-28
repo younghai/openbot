@@ -22,6 +22,10 @@ export interface Conversation {
   title: string | null;
   bot_id: string | null;
   created_at: number;
+  /** channels: who answers a message — "all" in order, "lead" the first member, "auto" the default model picks */
+  responder_mode?: "all" | "lead" | "auto" | string;
+  /** channels: a line of context every member gets */
+  instructions?: string | null;
 }
 
 export interface ChannelMember {
@@ -319,6 +323,8 @@ export type ServerEvent =
   | { type: "task.updated"; task: Task | null; deleted?: string }
   | { type: "notification.new"; notification: NotificationRow }
   | { type: "conversation.renamed"; conversationId: string; title: string }
+  | { type: "conversation.deleted"; conversationId: string }
+  | { type: "conversation.cleared"; conversationId: string }
   | { type: "routine.completed"; routineId: string; name: string }
   | { type: "trigger.fired"; key: string; fired: number }
   | { type: "skill.proposed"; proposal: unknown }

@@ -141,3 +141,32 @@ OpenAI 호환 provider는 SSE 스트리밍으로 응답하며(비스트리밍 �
 - `pubmed.search {query, maxResults?}` — NCBI E-utilities 2단계. `{papers: [{source,id,authors,published,url,journal,doi}]}`. 정책 allow.
 - `research.report {researchQuestion, literature, hypothesis, experimentDesign, findings, conclusion, references?}` — 7섹션 Markdown을 워크스페이스 `research/`에 쓰고 FTS5 색인. 정책 ask.
 - 모든 논문 결과에 인젝션 가드 적용(`arxiv.`·`pubmed.` 프리픽스).
+
+## Found by running a real model (2026-11-28)
+
+qwen2.5:14b(Ollama)를 일회용 인스턴스에 올려 위 경로들을 직접 돌린 뒤 바뀐 것들. 모의 모델로는 전부 초록이었다. 같은 점검은 `pnpm --filter @openbot/server test:real`.
+
+**에이전트 루프**
+
+- 도구 호출이 실패했고 그 턴에서 다시 성공하지 못한 채 최종 답이 나오면, 그 답은 화면에 스트리밍하지도 저장하지도 않고 모델에게 한 번 되물린다(임시 system 메시지, 기록에 남지 않음). 사용자가 검색·조회·출처를 부탁했는데 조회 도구 없이 답한 경우도 같다. 되물린 뒤의 답만 `chat.message`로 나가고 저장된다.
+- 검색을 되물릴 때는 `search.web` 하나만 도구로 주고 `tool_choice: "required"`를 보낸다(실측: 도구 45개 그대로는 0/5, 하나만 놓으면 5/5 — 그런데 대화에 따라 하나만 놓아도 답만 내는 경우가 있었다). 그래도 답만 내면 루프가 **모델 대신 검색을 실행**한다: 검색어는 먼저 사람의 말에서 주제를 읽어 정하고(`agent/lookupQuery.ts`), 모델에게 도구 없이 검색어 한 줄을 부탁해 쓸 만한 모양일 때만 그것을 쓴다. `search.web`은 보통 호출과 같은 게이트·감사·기록으로 부른다(대화 기록에는 `meta.source: "lookup"`인 도구 호출 턴으로 남는다). `tool_choice`를 모르는 서버가 400을 돌려주면 빼고 다시 보낸다. Anthropic provider는 `{type: "any"}`로 바꾼다.
+- 스트림을 읽으면서 답변의 끝부분이 같은 블록을 연속 3회 이상, 합계 400자 이상 되풀이하면 호출을 끊는다(`agent/repetition.ts`; 대시 줄·표 구분선처럼 글자 2종짜리 반복은 제외). 캡처: 차트를 base64 인라인 이미지로 쓰다 같은 64자가 4,389 프레임 나왔고 180초 뒤 타임아웃 — 이제 약 25초에 `모델이 같은 글자를 반복 출력해서 이 응답을 끊었습니다`로 끝난다. 시스템 프롬프트에 인라인 이미지를 쓰지 말라는 한 문장도 들어 갔다.
+- 모델 응답에 글도 도구 호출도 없으면 한 번 더 부르고, 그래도 비면 `"모델이 아무 내용 없이 응답했습니다…"`를 저장한다(`meta.error: "empty model response"`). 전엔 빈 assistant 행이 저장됐다.
+- 도구 호출 12회 한도에 걸리면 `"도구를 12번 넘게 호출해 이 턴은 여기서 멈췄습니다…"`를 저장한다(`meta.error: "max tool iterations"`). 전엔 빈 행이었다.
+- 시스템 프롬프트의 지침에 "도구가 돌려준 것만 보고하라, 실패하면 실패라고 말하라, 출처는 검색 결과에 있는 것만 써라"가 들어 갔다.
+
+**도구가 모델에게 말하는 것**
+
+- `python.exec`의 설명에 그 기계의 Python 버전과 설치된 자주 쓰는 패키지가 적힌다(등록 때 한 번 확인). 결과의 `hint`는 경우를 가려 말한다: 모듈 없음(→ pip 금지, 표준 라이브러리·설치된 패키지로), 코드 안의 pip, `!`로 시작하는 셸 명령, `unterminated string literal`(→ `\n`은 실제 줄바꿈이 된다, 삼중 따옴표를 써라).
+- OpenAI 호환 provider의 스트림 요청에 `stream_options: {include_usage: true}`가 들어 간다. 없으면 Ollama가 사용량을 주지 않아 매 호출의 usage가 `{}`였고 `used_30d`가 0이었다.
+- `search.web` 결과의 `source`: `duckduckgo` | `google-news` | `wikipedia`. DuckDuckGo가 비었고 질의가 뉴스형(`news`·`뉴스`·`속보`·`출처`…)이면 Google 뉴스 RSS(`https://news.google.com/rss/search`)가 답한다. Wikipedia는 첫 결과의 제목이 질의를 담을 때까지 끝에서 한 단어씩 덜어내며 다시 묻고(최대 4회 더), 찾은 문서를 제목 일치도로 재순위한다.
+
+**채널 게이트웨이**
+
+- Discord: HELLO(op 10)를 받은 뒤에 한 번만 IDENTIFY한다. op 9(Invalid Session)에는 그 연결을 닫고 닫힘 핸들러로 **한 번** 다시 연결한다. `DISCORD_ALLOWED_GUILDS`가 메시지와 버튼 누름에 적용된다(비어 있으면 모든 서버).
+- Slack: `SLACK_BOT_TOKEN`만 있으면 된다(`SLACK_APP_TOKEN`은 더 필요하지 않다). `conversations.list`(60분마다)로 봇이 들어간 채널을 읽고 한 라운드(3초)에 한 채널씩 `conversations.history`를 폴링한다. 처음 본 채널은 그 시각 이후의 메시지만 읽는다. 승인 공지에 버튼이 없다 — 폴링으로는 누름이 전달되지 않으므로 OpenBot 화면에서 결정한다.
+- 이 둘은 자격증명 없이 가짜 소켓·가짜 API에 맞춘 유닛 테스트(`test/channels-gateway.test.ts`)로만 검증했다.
+
+**데스크톱 셸**
+
+- 셸이 서버를 띄울 때 `OPENBOT_EXIT_WITH_PARENT=1`을 주고 서버의 stdin으로 파이프를 하나 붙잡는다. 그 환경 변수가 있으면 서버는 stdin이 닫히는 즉시 종료한다 — 셸이 죽으면(강제 종료 포함) 서버도 약 1초 뒤 끝난다. 변수가 없으면(평소 기동) 아무 일도 없다.

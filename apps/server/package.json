@@ -10,7 +10,8 @@
     "test": "pnpm build && tsx src/test/matrix.ts",
     "test:unit": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
-    "test:ui": "pnpm -w run build && tsx src/test/ui.ts"
+    "test:ui": "pnpm -w run build && tsx src/test/ui.ts",
+    "test:real": "pnpm build && tsx src/test/real-model.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.0",

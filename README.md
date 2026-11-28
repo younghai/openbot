@@ -1,14 +1,15 @@
 # OpenBot — 셀프호스팅 AI 팀원 플랫폼
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-85%20E2E%20%2B%2062%20unit-brightgreen)](#검증)
+[![tests](https://img.shields.io/badge/tests-92%20E2E%20%2B%20103%20unit-brightgreen)](#검증)
 
 **A self-hosted bot platform — your own Grok Bot alternative.** 텔레그램·디스코드·슬랙·이메일·전화로 연결되는 AI 팀원을 내 머신에서 운영하세요. API 키 없이 시작하고, Ollama로 완전 로컬로 돌리거나, OpenAI/Anthropic 키를 가져와 쓸 수 있습니다.
 
 - **키 없이 즉시 실행** — 내장 mock 프로바이더로 도구 흐름 시연, Ollama(`qwen2.5`)면 실제 LLM
 - **45개 도구, 전부 단일 게이트웨이 통과** — 기본 정책에서는 읽기만 자동 허용되고 부작용(터미널·파일 쓰기·브라우저 조작·외부 발송·결제)은 사람 승인. 감사 로그에는 누가 시작했는지(사용자 요청·루틴·봇 위임)까지 남습니다
 - **제대로 된 대화 화면** — 봇 답변을 마크다운(굵게·목록·코드 블록·표·취소선·할 일 목록·각주)으로 렌더, 응답 중지 버튼, 실패한 요청은 이유를 대화 안에 표시. 다시 열면 마지막으로 보던 대화부터 시작. 파일 페이지에서 CSV·Excel·이미지를 봇의 워크스페이스에 올리고, "분석시키기 →"로 바로 질문. 봇 편집에서 복제·목록 위에 고정·숨기기, 그리고 이번 달 토큰 상한(지난 30일 사용량과 함께). 채팅 머리글의 ⋯에서 채널의 이름·누가 답할지(모두 순서대로 / 첫 봇만 / 모델이 고름)·안내문·멤버를 정하고 채널을 지우며, 봇과의 대화는 기록만 지울 수 있습니다
-- **6개 채널 상시 대기** — Telegram(인라인 승인 버튼) · Discord(인터랙션 버튼) · Slack(Block Actions) · Email(SMTP) · 전화·SMS(Twilio) · 결제(Stripe)
+- **작은 로컬 모델도 지어내지 않게** — 실제 모델(qwen2.5:14b)로 새 경로를 돌려 찾은 네 가지를 막았습니다. ① `python.exec`의 설명에 이 기기의 설치된 패키지를 적어 주고, 없는 모듈·`!pip`·열린 문자열에는 바로 다음 수를 알려 줍니다(전엔 pandas를 설치하려다 12번 실패하고 빈 답을 냈습니다). ② 도구가 실패한 채 낸 답과, 검색을 부탁받고 검색 없이 낸 답은 화면에 보내지 않고 한 번 되물립니다. 검색은 그 도구만 놓고 호출을 강제하고, 그래도 안 하면 루프가 검색어만 받아와 대신 실행합니다(전엔 도구가 만들지 않은 12개월 매출 표와 존재하지 않는 출처 URL을 그대로 보여 줬습니다). ③ 도구 12회 한도에 걸리면 멈췄다고 말하고, 빈 응답은 한 번 더 물어 봅니다. 답변이 같은 글자를 되풀이하기 시작하면(차트를 base64 글자로 넣다 길을 잃는 경우) 약 25초에 끊고 이유를 말합니다 — 전엔 180초를 다 채우고 타임아웃이었습니다. ④ 스트림의 사용량을 요청해 월간 수치가 0으로만 보이지 않게 합니다. `pnpm --filter @openbot/server test:real`로 같은 점검을 돌릴 수 있습니다
+- **6개 채널 상시 대기** — Telegram(인라인 승인 버튼) · Discord(인터랙션 버튼) · Slack(채널 폴링) · Email(SMTP) · 전화·SMS(Twilio) · 결제(Stripe)
 - **보안 5겹** — 명령 가드 → macOS Seatbelt 샌드박스 → 프롬프트 인젝션 가드 → SSRF 가드 → 체크포인트(실행 전 워크스페이스 스냅샷)
 - **학술 리서치 파이프라인** — arXiv·PubMed 키 없는 검색 → 가설→실험→결론 5단계 → Markdown 보고서 + FTS5 지식 색인
 - **제너러티브 UI** — 봇이 차트·표·카드를 렌더링([OpenUI Lang](https://github.com/thesysdev/openui))
@@ -49,8 +50,8 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 
 | 분야 | 도구 |
 |---|---|
-| 실행 | `terminal.exec`(가드+샌드박스) · `python.exec`(상태 유지 인터프리터, 봇별 세션) · `fs.read/write/list` · `task.update`(칸반 자기 보고) |
-| 웹·조사 | `search.web`(DDG 키 없음) · `browser.fetch/open/click/type/snapshot`(Playwright) · `arxiv.search` · `pubmed.search` · `research.report` |
+| 실행 | `terminal.exec`(가드+샌드박스) · `python.exec`(상태 유지 인터프리터, 봇별 세션, 설명에 이 기기의 설치된 패키지) · `fs.read/write/list` · `task.update`(칸반 자기 보고) |
+| 웹·조사 | `search.web`(DDG 키 없음, 막히면 뉴스는 Google 뉴스 목록·그 밖은 Wikipedia) · `browser.fetch/open/click/type/snapshot`(Playwright) · `arxiv.search` · `pubmed.search` · `research.report` |
 | 지식 | `knowledge.index/search/list`(FTS5 RAG) · `memory.read/write/save` |
 | 커뮤니케이션 | `email.send` · `phone.sms/call` · `payment.send` |
 | 브라우저 조작 | `browser.open/click/type/snapshot/close`(봇별 프로필 영속) · `computer.request_help`(제어권 이관) · `computer.request_secret`(시크릿 직주입) |
@@ -62,11 +63,11 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 
 ### 채널 6종
 
-채널은 멤버 봇이 순서대로 답하는 공유 대화방입니다. 승인 요청은 채널별 버튼으로 원격 승인합니다:
+채널은 멤버 봇이 순서대로 답하는 공유 대화방입니다. Telegram·Discord는 승인 요청에 버튼이 붙고, Slack은 폴링만 쓰므로(버튼 누름은 전달되지 않음) 승인 공지와 함께 OpenBot 화면에서 결정합니다:
 
 - **Telegram** — 폴링, 인라인 승인 버튼, 사용자 허용목록, 👀→👌 진행 마크, 긴 답변 순서 분할
-- **Discord** — WebSocket Gateway(RESUME), 인터랙션 버튼 승인
-- **Slack** — conversations.history 폴링, Block Actions 승인
+- **Discord** — WebSocket Gateway(HELLO 뒤에 IDENTIFY, 끊기면 RESUME, 무효 세션 뒤에는 연결 하나로 다시), 인터랙션 버튼 승인. `DISCORD_ALLOWED_GUILDS`에 서버 id를 적으면 그 서버의 메시지와 버튼만 받습니다
+- **Slack** — 봇이 들어 있는 채널 목록을 읽어 한 라운드에 한 채널씩 `conversations.history`를 폴링(봇 토큰 하나). 봇이 도착하기 전의 기록은 읽지 않습니다
 - **이메일**(SMTP) · **전화·SMS**(Twilio TwiML) · **결제**(Stripe, 승인 큐로 "이 결제를 승인하시겠습니까?" 확인)
 
 ### 보안 모델
@@ -78,7 +79,7 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 5. **체크포인트** — 승인된 쓰기 직전 워크스페이스 스냅샷(tar.gz, 10개 유지), 원클릭 복원
 6. **다른 사이트의 페이지 차단** — 브라우저가 요청에 붙이는 `Sec-Fetch-Site`·`Origin`을 보고, 이 서버의 페이지가 아닌 곳에서 온 `/api` 요청과 WebSocket 연결을 거부합니다. 토큰 없이 로컬에서 쓸 때 열어 둔 다른 웹페이지가 봇을 만들거나 소켓을 엿듣지 못하게 합니다
 
-자격증명은 AES-256-GCM 암호화, 재표시 없음. 잡 와치독 30분. 지출 상한(봇별 월간 토큰 — 모델을 부른 횟수마다 사용량을 기록해 합산). 승인 10분 무응답 시 자동 거부(안전 방향).
+자격증명은 AES-256-GCM 암호화, 재표시 없음. 잡 와치독 30분. 지출 상한(봇별 월간 토큰 — 모델을 부른 횟수마다 사용량을 기록해 합산하고, OpenAI 호환 스트림에는 사용량을 요청합니다). 승인 10분 무응답 시 자동 거부(안전 방향).
 
 **접근 토큰** — `OPENBOT_AUTH_TOKEN`을 설정하면 모든 `/api`·WebSocket이 Bearer 토큰을 요구합니다(LAN/VPS 노출용, 상수시간 비교). 미설정 로컬 실행은 기본 바인딩 `127.0.0.1`로 보호된 채 열려 있습니다. 웹은 로그인 화면으로 응답합니다.
 
@@ -97,17 +98,19 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 
 ### 데스크톱 (Tauri v2, Rust)
 
-`apps/desktop/src-tauri/` — Electron 대신 시스템 WebView(약 10MB). 서버를 자식 프로세스로 기동 → 트레이 상주. `cargo tauri build`로 빌드.
+`apps/desktop/src-tauri/` — Electron 대신 시스템 WebView. 서버를 자식 프로세스로 기동 → 트레이 상주. `cd apps/desktop/src-tauri && cargo run`으로 실행합니다.
+
+**개발 빌드로만 쓸 수 있습니다.** 셸은 빌드된 체크아웃 안의 `apps/server`를 tsx로 띄우는 일을 하므로(경로는 빌드 위치 기준) 그 체크아웃이 있는 기계에서만 돌고, `cargo tauri build`로 묶은 배포본에는 서버가 들어 있지 않아 다른 기계에서 시작하지 못합니다. 2026-11-28에 처음으로 컴파일해서 띄워 봤습니다 — 전에는 빌드된 적이 없어서 오류 3개로 컴파일되지 않았고, 고친 뒤에도 서버 경로가 틀려 시작하지 못했으며(15초 뒤 조용히 종료), 창을 켜 주는 코드도 없었습니다. 이제 셸이 서버를 띄우고 창을 보이며, 셸이 죽으면 서버도 따라 죽습니다(둘 다 실측). 확인하지 않은 것: 창이 화면에 실제로 보이는지(화면을 캡처하지 않았습니다), 배포 번들, 알림·자동 갱신.
 
 ## 구조
 
 ```
 apps/server  Hono + ws + node:sqlite (의존성 6개)
-  src/agent/     프로바이더(OpenAI호환/Anthropic/Mock) + 에이전트 루프 + 압축
-  src/tools/     게이트웨이(정책+감사) + 38 도구 + 동적 도구(MCP/OpenAPI/…)
+  src/agent/     프로바이더(OpenAI호환/Anthropic/Mock) + 에이전트 루프(실패·조회 되물림, 반복 차단) + 압축
+  src/tools/     게이트웨이(정책+감사) + 45 도구 + 동적 도구(MCP/OpenAPI/…)
   src/channels/  telegram · discord · slack · email · phone · payment
   src/computers/ local/docker/e2b/daytona/createos/boat
-  src/test/matrix.ts  E2E 매트릭스 54항목
+  src/test/      E2E 매트릭스 92항목 · UI 게이트 39항목 · 실모델 점검(test:real)
 apps/web      React 18 + Vite (챗/보드/대시보드/설정/감사, Aceternity 스타일)
 apps/desktop  Tauri v2 (Rust) 데스크톱 셸
 docs/         API.md · DECISIONS.md · deploy-vps.md
@@ -118,10 +121,10 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 
 ## 검증
 
-- **E2E 매트릭스 85항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함
-- **유닛테스트 62건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정, 웹 의존성 단일 부본, 출처 판정
+- **E2E 매트릭스 92항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함, 그리고 실패한 뒤 지어낸 답·부탁받은 검색·멈춘 턴·빈 응답·같은 글자를 반복하는 응답
+- **유닛테스트 103건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정, 웹 의존성 단일 부본, 출처 판정, 파이썬 도구가 모델에게 하는 말, 스트림 사용량·도구 강제, 검색어 뽑기, 반복 판정, Discord·Slack 게이트웨이
 - **UI 게이트 39항목** (`pnpm test:ui`, 빌드 포함 약 45초): Chromium으로 실제 화면을 돌립니다 — 첫 실행 마법사와 봇이 없을 때의 첫 화면, 마크다운·차트 카드, 모든 사이드바 페이지, 앱을 여는 위치, 작업 보드 링크, 실패한 작업의 이유, 접근 토큰 로그인, 폰 폭, 한 턴이 인스턴스 상태를 다시 요청하지 않는 것, `pnpm dev`의 프록시 경로. 네트워크 없이 mock 모델로만 돕니다
-- 실모델 E2E(qwen3.5:4b): 스트리밍 + 도구 호출 + 승인 + 텔레그램 게이트웨이
+- **실모델 점검** (`pnpm --filter @openbot/server test:real`, Ollama와 qwen2.5:14b가 있어야 하고 `pnpm test`에는 들어 있지 않습니다): 일회용 인스턴스에 올린 파일을 합계하게 하고, 검색·출처를 부탁하고, 카드를 부탁한 뒤 브라우저에서 그 대화를 읽습니다. 모델의 답은 실행마다 다르므로 결과는 보고서로 읽습니다. 지키려는 것 하나는 답의 재주와 무관합니다 — 한 턴은 참값이나 솔직한 실패나 루프의 안내로 끝나고, 지어낸 것도 비어 있는 것도 아니다
 - **첫 화면 JS 68kB(gzip)** — 첫 화면이 아닌 페이지(설정·감사 로그·대시보드·파일…)는 열릴 때 불러오고, 차트·마크다운 라이브러리(약 680kB gzip)는 앱이 뜬 뒤 대기 시간에 내려받습니다. 빌드가 첫 로딩 상한(80kB)을 검사해서 넘으면 실패합니다
 - 감사 원칙: **모든 행동은 실행 전에 결정되고 실행 후에 기록된다**
 
@@ -130,7 +133,9 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 - 실제 TTS 합성(ElevenLabs/OpenAI/Cartesia/Fish), Whisper 전사, Anthropic 실호출, Composio/Pipedream/Treg 실연동 — 키 필요(오류 경로만 검증)
 - Docker/E2B/Daytona/CreateOS/Boat 샌드박스 — 이 머신에 Docker 미설치(상태 프로브만)
 - 단일 사용자 로컬 전용 — 다중 사용자 인증 없음. LAN 노출 시 주의
-- **검색은 키 없는 DuckDuckGo** — 같은 주소에서 요청이 이어지면 DuckDuckGo가 사람-확인 페이지를 돌려줍니다. 그때 `search.web`은 Wikipedia 검색으로 대체하고 출처를 결과에 적습니다(백과사항이라 뉴스·블로그 글은 없음). 둘 다 실패하면 모델에게 "검색어를 바꿔 재시도하지 말 것"까지 알려 줍니다
+- **검색은 키 없는 DuckDuckGo** — 같은 주소에서 요청이 이어지면 DuckDuckGo가 사람-확인 페이지를 돌려줍니다. 그때 `search.web`은 뉴스 질문이면 Google 뉴스 목록(제목·언론사·발행 시각)으로, 그 밖이면 Wikipedia 검색으로 대체하고 출처를 결과에 적습니다(Wikipedia는 백과사전이라 블로그 글은 없음). Wikipedia는 질의의 모든 단어를 맞추므로 "… definition summary"처럼 주제 뒤에 할 말이 붙은 질의에는 무관한 문서가 첫 결과로 옵니다(실측). 첫 결과가 주제를 담지 않으면 끝에서 한 단어씩 덜어낸 질의로 다시 묻고, 찾은 문서를 전부 남긴 채 제목이 질의를 얼마나 담는지로 순서를 정합니다. 모두 실패하면 모델에게 "검색어를 바꿔 재시도하지 말 것"까지 알려 줍니다
+- **Discord·Slack 실연동** — 자격증명 없음. 가짜 게이트웨이 소켓·가짜 Web API에 맞춘 유닛 테스트로만 검증했습니다(연결·재접속·허용 서버·채널 발견·`/start` 바인딩)
+- **로컬 14B 모델의 한계는 남습니다** — 위의 장치는 "지어내지 않고 실패를 말한다"를 보장할 뿐, 못 하는 일을 되게 하진 않습니다. 실측(fail-safe 장치를 넣은 뒤 열두 번)에서 같은 질문이 실행마다 갈렸습니다: CSV 합계는 열 번이 참값(555)에 도달했고 두 번은 같은 오류를 반복하다 멈췄습니다. 차트를 부탁한 턴은 아홉 번 중 두 번만 그대로 끝났습니다 — 나머지는 모델이 차트를 base64 글자로 답안에 넣다 길을 잃었습니다(그 반복을 알아채서 약 25초에 끊는 장치는 캡처 한 번으로 원인을 확인하고 가짜 스트림으로 검증했지만, 실모델에서 실제로 발동한 것은 아직 목격하지 못했습니다). 네 번은 답변이 태어로 시작했습니다. 마지막 실행은 9/9였습니다. 더 큰 모델을 쓰면 나아지는 영역입니다
 
 ### 알려진 공백 (화면이 없어 쓸 수 없거나 미구현인 것)
 

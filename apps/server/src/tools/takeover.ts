@@ -4,7 +4,7 @@ import { db, uid, now } from "../db.js";
 import { parseCron } from "../cron.js";
 import { broadcast } from "../events.js";
 import { notify } from "../notifications.js";
-import { sessionForStream, proxyAction, injectSecret, findSessionPage } from "./browser.js";
+import { sessionForStream, injectSecret, findSessionPage } from "./browser.js";
 
 /**
  * 사람 제어권 이관 + 능동 질문 + 루틴 자기관리 (CopilotKit OpenBot 패턴, 2026-11-15).

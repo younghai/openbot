@@ -66,7 +66,9 @@ Not-tested: <known gaps>
 ## Architecture
 
 - `apps/server/src/` — Hono + node:sqlite backend
+- `apps/server/src/tools/` — one module per group of built-in tools (`fsTools`, `browserTools`, `memoryTools`, …). `core.ts` imports them in the order the model sees them and re-exports `listSkills` and `setDelegationRunner`; a new group goes there, in its place
 - `apps/web/src/` — React 18 + Vite frontend
+- `apps/web/src/components/` — `ChatView.tsx` is the conversation's state; `MessageRow.tsx` draws one message and `chatViewHelpers.ts` holds what both read; `settings/` has one file per section of the settings page
 - `apps/desktop/src-tauri/` — Tauri v2 (Rust) desktop shell
 - `apps/server/src/test/matrix.ts` — E2E verification (85+ checks)
 - `apps/server/test/*.test.ts` — Unit tests (vitest)

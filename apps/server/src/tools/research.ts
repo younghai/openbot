@@ -5,7 +5,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { registerTool, safeWorkspacePath } from "./gateway.js";
+import { registerTool } from "./gateway.js";
 import { workspaceFor, ensureWorkspace } from "../computers/index.js";
 import { indexDocument } from "../knowledge.js";
 

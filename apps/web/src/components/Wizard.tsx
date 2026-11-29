@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { BotTemplate, PresetModel } from "../types";
 
@@ -14,6 +14,20 @@ export function Wizard({ onDone, onSkip }: { onDone: (conversationId: string) =>
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+
+  // The wizard is drawn over the app, which stays in the page behind it. Keyboard focus used to
+  // leave the dialog after its last button and land on what cannot be seen — the sidebar, the
+  // gallery under the backdrop (measured) — and Enter there did what it always does.
+  useEffect(() => {
+    const behind = root.current?.parentElement
+      ? (Array.from(root.current.parentElement.children).filter((node) => node !== root.current) as HTMLElement[])
+      : [];
+    for (const node of behind) node.inert = true;
+    return () => {
+      for (const node of behind) node.inert = false;
+    };
+  }, []);
 
   useEffect(() => {
     api.botTemplates().then(setTemplates).catch(() => setTemplates([]));
@@ -73,8 +87,8 @@ export function Wizard({ onDone, onSkip }: { onDone: (conversationId: string) =>
   };
 
   return (
-    <div className="wizard-backdrop">
-      <div className="wizard" style={{ maxWidth: 620 }}>
+    <div className="wizard-backdrop" ref={root}>
+      <div className="wizard" style={{ maxWidth: 620 }} role="dialog" aria-modal="true" aria-label="OpenBot 시작하기">
         <div className="brand" style={{ marginBottom: 8 }}>OpenBot <span className="muted small">시작하기</span></div>
 
         {step === 1 && (

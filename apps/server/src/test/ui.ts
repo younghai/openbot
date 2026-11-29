@@ -178,6 +178,24 @@ try {
     const wizard = await page.locator(".wizard").count();
     record("first run with no bot: the wizard opens over an empty instance", bots === 0 && wizard === 1, `bots=${bots} wizard=${wizard}`);
 
+    // Keyboard focus used to leave the dialog after its last button and land on the app behind it,
+    // blurred but live: "+ 새 봇", the settings, the gallery's own cards (measured by tabbing through).
+    const stops: string[] = [];
+    for (let i = 0; i < 14; i++) {
+      await page.keyboard.press("Tab");
+      stops.push(await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body) return "browser";
+        return el.closest(".wizard") ? "wizard" : `behind:${(el.className || el.tagName).toString().slice(0, 24)}`;
+      }));
+    }
+    const inWizard = stops.filter((stop) => stop === "wizard").length;
+    const behind = [...new Set(stops.filter((stop) => stop.startsWith("behind")))];
+    record("keyboard focus stays in the open wizard, never on the app behind it", inWizard >= 7 && behind.length === 0,
+      `${inWizard} of ${stops.length} stops in the wizard; outside it: ${behind.join(", ") || "only the browser's own chrome"}`);
+    const modal = await page.locator(".wizard").getAttribute("aria-modal");
+    record("the wizard says it is a dialog that blocks the page behind it", (await page.locator(".wizard").getAttribute("role")) === "dialog" && modal === "true", `role=${await page.locator(".wizard").getAttribute("role")} aria-modal=${modal}`);
+
     await page.locator(".wizard button", { hasText: "건너뛰고 먼저 설정 보기" }).click();
     await sleep(800);
     const h2 = ((await page.locator("main h2").first().innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");

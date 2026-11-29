@@ -1,6 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import path from "node:path";
 
 // The two gateways this covers talk to Discord's gateway socket and to Slack's Web API. Neither
@@ -18,9 +16,6 @@ vi.mock("../src/chat.js", () => ({
   }),
 }));
 
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-unit-gateways-"));
-process.env.OPENBOT_DATA_DIR = dataDir;
-process.env.OPENBOT_SECRET = "unit-test-gateway-secret";
 
 // ---- a Discord gateway socket that a test drives by hand
 class FakeSocket {
@@ -99,7 +94,6 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-afterAll(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
 describe("the Discord gateway", () => {
   it("waits for the hello before it identifies, and identifies once", async () => {

@@ -1,7 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
-import os from "node:os";
-import path from "node:path";
 import type { AddressInfo } from "node:net";
 
 // 회귀: OpenAI 호환 서버는 stream_options.include_usage를 보내야만 스트림 끝에 사용량을 실어 보낸다.
@@ -42,8 +40,6 @@ describe("the OpenAI-compatible stream", () => {
   afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
   it("asks for the cost of the call and reads it from the last chunk", async () => {
-    process.env.OPENBOT_SECRET = "unit-test-secret";
-    process.env.OPENBOT_DATA_DIR = path.join(os.tmpdir(), "openbot-unit-provider");
     const { providerForRow } = await import("../src/agent/providers.js");
     const provider = providerForRow({ id: "p", name: "local", kind: "openai-compatible", base_url: base, api_key_enc: null, model: "m", is_default: 1, created_at: 0 });
     const streamed: string[] = [];
@@ -60,8 +56,6 @@ describe("the OpenAI-compatible stream", () => {
   // 회귀: 검색을 부탁받은 로컬 모델이 되물려도 도구를 부르지 않았다. 도구 하나만 놓고 호출을 강제하니
   // 불렀다(Ollama 실측 2/2, 강제 없이 0/5).
   it("forces a tool call when asked to, and asks again without it where that is not understood", async () => {
-    process.env.OPENBOT_SECRET = "unit-test-secret";
-    process.env.OPENBOT_DATA_DIR = path.join(os.tmpdir(), "openbot-unit-provider");
     const { providerForRow } = await import("../src/agent/providers.js");
     const provider = providerForRow({ id: "p", name: "local", kind: "openai-compatible", base_url: base, api_key_enc: null, model: "m", is_default: 1, created_at: 0 });
     const search = { name: "search.web", description: "Search the web", parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } };

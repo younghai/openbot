@@ -8,6 +8,13 @@ function repoRoot(): string {
   // server runs from apps/server; data lives at repo root /data
   const fromEnv = process.env.OPENBOT_DATA_DIR;
   if (fromEnv) return path.resolve(fromEnv);
+  // A unit test must not land here: this is the person's database. test/setup.ts names a directory
+  // of its own for every test file. A test that loaded the database without one used to run the
+  // schema statements of the day in data/openbot.db on every `pnpm test:unit` (measured: a column
+  // a later commit dropped is still in that database).
+  if (process.env.VITEST) {
+    throw new Error("OPENBOT_DATA_DIR is not set: a unit test must not open the repository's data directory (apps/server/test/setup.ts names one)");
+  }
   return path.resolve(process.cwd(), "../../data");
 }
 

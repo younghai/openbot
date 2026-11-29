@@ -11,7 +11,9 @@ pnpm dev  # server + web dev mode
 ## Testing
 
 ```bash
-# Unit tests (fast, pure functions)
+# Unit tests (fast, pure functions). Each test file gets a data directory of its own from
+# apps/server/test/setup.ts; under vitest the server refuses to fall back to the repository's data/
+# (config.ts), which is the person's database.
 pnpm --filter @openbot/server test:unit
 
 # E2E matrix (~2.5 min). Builds apps/server/dist from clean and runs against `node dist/index.js` —

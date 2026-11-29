@@ -18,7 +18,7 @@ import { guardExternal } from "../injection.js";
 import { knowledgeContext } from "../knowledge.js";
 import { listSkills } from "../tools/core.js";
 import { broadcast } from "../events.js";
-import { subjectOf, looksLikeQuery } from "./lookupQuery.js";
+import { subjectOf, looksLikeQuery, cleanQuery } from "./lookupQuery.js";
 
 export interface AgentEvent {
   type: "delta" | "tool_start" | "tool_end" | "thinking" | "done" | "error";
@@ -163,6 +163,18 @@ function toolDefsFor(depth: number): ToolDef[] {
   return [...core, ...listDynamicTools().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))];
 }
 
+/**
+ * What the person is told when a turn ends with a tool that never ran well: whatever the model said
+ * last, it was said without that tool's result. Told once, qwen2.5:14b ended a turn with "I'll
+ * write the code again" and nothing after it (measured) — no figures made up, and no word that the
+ * turn had not done what was asked.
+ */
+function withUnresolvedNote(text: string, unresolved: Set<string>): string {
+  if (unresolved.size === 0) return text;
+  const note = `⚠️ 이 턴은 도구 ${[...unresolved].join(", ")} 없이 끝났습니다 — 그 도구는 끝내 성공하지 못했고, 위 내용에는 그 결과가 들어 있지 않습니다.`;
+  return text.trim() ? `${text}\n\n${note}` : note;
+}
+
 /** A call that did not do what was asked: refused or errored on the way to running, or one that ran
  *  and reports its own failure (a Python traceback). */
 function callFailed(ok: boolean, result: unknown): boolean {
@@ -201,7 +213,7 @@ async function lookupQuery(provider: ModelProvider, request: string, messages: L
       temperature: 0,
     });
     const first = textContent(res.message.content).split("\n").map((line) => line.trim()).find(Boolean) ?? "";
-    const query = first.replace(/^["'“”`]+|["'“”`.]+$/g, "");
+    const query = cleanQuery(first.replace(/^["'“”`]+|["'“”`.]+$/g, ""));
     if (looksLikeQuery(query)) return query;
   } catch {
     /* the subject of the request will do */
@@ -267,6 +279,7 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
 
   let overflowRetried = false;
   let visionRetried = false;
+  let askedAgainAfterHiccup = false;
   // Tools that failed in this turn and have not run well since. A small model answers a failed
   // call with what the call would have returned: with qwen2.5:14b, a syntax error in its Python
   // was followed by a twelve-month table of figures no tool produced, in the answer and on a
@@ -390,6 +403,15 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
         messages.push({ role: "system", content: system }, ...history);
         continue;
       }
+      // The model server lost the request and answers the next one: a local runner killed under it
+      // (measured, Ollama: HTTP 500 "llama-server process has terminated: signal: killed", once in
+      // thirteen runs). Asked once more. Text that had already streamed then shows twice in the
+      // live bubble until the turn ends, which is less to lose than the turn.
+      if (!askedAgainAfterHiccup && /HTTP 5\d\d/.test(msg)) {
+        askedAgainAfterHiccup = true;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        continue;
+      }
       throw err;
     }
 
@@ -434,7 +456,7 @@ export async function runAgent(opts: RunOpts): Promise<{ text: string; toolCount
     messages.push(res.message);
 
     if (!res.message.tool_calls || res.message.tool_calls.length === 0) {
-      const text = textContent(res.message.content);
+      const text = withUnresolvedNote(textContent(res.message.content), unresolved);
       if (opts.conversationId) {
         insertMessage(opts.conversationId, bot.id, "assistant", text, {
           meta: { model: res.model, usage: res.usage, source: opts.jobId ? "job" : "inline" },

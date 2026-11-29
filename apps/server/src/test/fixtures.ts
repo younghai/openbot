@@ -35,6 +35,7 @@ export interface Fixture {
 export function startFixtures(): Promise<Fixture> {
   const calls: FixtureCalls = { chat: [], mcp: [], pets: 0, tgSent: [], imageRefused: 0 };
   let overflowFired = false;
+  let hiccupFired = false;
   const tgQueue: Record<string, unknown>[] = [];
   const stdioScript = writeStdioMcpFixture();
 
@@ -103,6 +104,16 @@ export function startFixtures(): Promise<Fixture> {
             res.write(`data: ${JSON.stringify({ id: "chatcmpl-fixture", object: "chat.completion.chunk", model: "fixture-1", choices: [{ index: 0, delta: { content: i === 0 ? "![차트](data:image/svg+xml;base64,AAAA" : block }, finish_reason: null }] })}\n\n`);
           }
           return res.end("data: [DONE]\n\n");
+        }
+        if (text.includes("hiccup test")) {
+          // a local model server whose runner was killed under the request (Ollama, measured);
+          // the next request is answered
+          if (!hiccupFired) {
+            hiccupFired = true;
+            res.writeHead(500, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ error: { message: "llama-server process has terminated: signal: killed", type: "api_error" } }));
+          }
+          return respond({ role: "assistant", content: "fixture-after-hiccup: 다시 보낸 요청의 답변" });
         }
         if (text.includes("injection test")) {
           return respond({

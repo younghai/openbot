@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { subjectOf, looksLikeQuery } from "../src/agent/lookupQuery.js";
+import { subjectOf, looksLikeQuery, cleanQuery } from "../src/agent/lookupQuery.js";
 
 // 회귀: 검색을 대신 실행할 때 모델에게 "검색어만 써달라" 했더니 두 문장과 지어낸 출처 주소를 돌려줬고,
 // 그것이 그대로 검색어가 되어 아무것도 찾지 못했다(실측). 주제는 사람의 말에서 먼저 읽는다.
@@ -21,6 +21,17 @@ describe("subjectOf", () => {
   it("is nothing when the request names no subject", () => {
     expect(subjectOf("검색해줘")).toBe("");
     expect(subjectOf("")).toBe("");
+  });
+});
+
+// 회귀: 모델이 쓴 검색어에 도구 이름이 붙어 있어서 그것이 그대로 검색엔진에 나갔다(실측).
+describe("cleanQuery", () => {
+  it("takes the tool's name off the front, and leaves a query alone", () => {
+    expect(cleanQuery("search.web Model Context Protocol")).toBe("Model Context Protocol");
+    expect(cleanQuery("browser.fetch https://example.com")).toBe("https://example.com");
+    expect(cleanQuery("search.web")).toBe("search.web");
+    expect(cleanQuery("Model Context Protocol definition")).toBe("Model Context Protocol definition");
+    expect(cleanQuery("web assembly basics")).toBe("web assembly basics");
   });
 });
 

@@ -27,6 +27,12 @@ export function subjectOf(request: string): string {
   return bare.length >= 2 ? bare.slice(0, 120) : "";
 }
 
+/** The model's words with the tool's own name taken off the front: asked for a query, it wrote
+ *  "search.web Model Context Protocol" (measured), and that is what the engine was asked. */
+export function cleanQuery(text: string): string {
+  return text.trim().replace(/^(?:search\.web|browser\.fetch)\s+/i, "").trim();
+}
+
 /** Whether what the model wrote can go to a search engine as it is. */
 export function looksLikeQuery(text: string): boolean {
   const t = text.trim();

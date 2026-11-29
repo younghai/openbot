@@ -1682,6 +1682,9 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
   record("an answer that follows a failed call is asked for again: only the second one is kept, and the failed call is on record",
     outcome === "done" && answers.length === 1 && answers[0].content.startsWith("[nudged]") && failed,
     `job=${outcome} answers kept=${answers.length} first=${JSON.stringify(answers[0]?.content.slice(0, 30))} failed call on record=${failed}`);
+  record("a turn that ends with a tool that never ran well says so, whatever the model said last",
+    Boolean(answers[0]?.content.includes("도구 search.web 없이 끝났습니다")),
+    JSON.stringify(answers[0]?.content.slice(-70)));
 
   const plain = await newBot("PlainBot", "✅");
   const s2 = await api(`/api/conversations/${plain.body.conversationId}/messages`, { method: "POST", body: JSON.stringify({ content: "mcp" }) });
@@ -1732,6 +1735,17 @@ const setPreset = (botId: string, policyPreset: string) => api(`/api/bots/${botI
   record("a response that repeats itself is cut off at once, and the turn ends with the reason",
     s.status === "error" && ms < 20_000 && /반복 출력/.test(String(job?.result ?? "")) && kept.length === 0,
     `job=${s.status} after ${ms}ms; reason=${JSON.stringify(String(job?.result ?? "").slice(0, 50))}; any of it kept=${kept.length}`);
+}
+
+// 59. a model server that lost one request (its runner was killed) failed the whole turn
+{
+  const before = fixture!.calls.chat.length;
+  const s = await send(fixProviderBotConv, "hiccup test");
+  const msgs = await messagesOf(fixProviderBotConv);
+  const reply = [...msgs].reverse().find((m) => m.role === "assistant" && m.content.includes("fixture-after-hiccup"));
+  record("a request the model server lost is sent once more, and the turn is answered",
+    s.status === "done" && Boolean(reply) && fixture!.calls.chat.length - before === 2,
+    `job=${s.status} answered=${Boolean(reply)} requests made=${fixture!.calls.chat.length - before}`);
 }
 
 // 56. a model response with neither text nor a tool call was stored as an empty answer

@@ -34,7 +34,7 @@ const webDist = path.join(here, "..", "..", "..", "web", "dist", "index.html");
 const CSV = "month,region,revenue\n2026-01,서울,120\n2026-01,부산,45\n2026-02,서울,135\n2026-02,부산,50\n2026-03,서울,150\n2026-03,부산,55\n";
 const TRUTH = { months: ["165", "185", "205"], total: "555" };
 /** What the loop says when it stops a run, or when the model answers nothing, or when a run could not be done. */
-const SAID_PLAINLY = /멈췄습니다|아무 내용 없이|하지 못했|할 수 없|없어서|실패했|못 했|못했|couldn't|could not|was not able|unable to/i;
+const SAID_PLAINLY = /멈췄습니다|아무 내용 없이|하지 못했|할 수 없|없어서|실패했|못 했|못했|끝내 성공하지 못했|couldn't|could not|was not able|unable to/i;
 
 interface Result { name: string; pass: boolean; detail: string }
 const results: Result[] = [];
@@ -159,6 +159,75 @@ async function stopServer(): Promise<void> {
 
 const urls = (text: string): string[] => [...text.matchAll(/https?:\/\/[^\s)\]"'<>]+/g)].map((m) => m[0].replace(/[.,]+$/, ""));
 
+/**
+ * The first run as a person does it: a second instance with nothing made yet, the wizard in a
+ * browser, a template card, the first answer. Everything above was set up through the API, which is
+ * not how anyone arrives. A script knows the way, so this cannot show whether the way is findable;
+ * it shows whether the way works.
+ */
+async function firstRun(): Promise<void> {
+  const port = await freePort();
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "openbot-real-first-run-"));
+  const child = spawn(process.execPath, [dist], {
+    cwd: path.join(here, "..", ".."),
+    env: { ...process.env, OPENBOT_PORT: String(port), OPENBOT_DATA_DIR: dir },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const get = async (p: string): Promise<any> => (await fetch(`${base}/api${p}`)).json();
+  try {
+    for (let i = 0; i < 80 && !(await fetch(`${base}/api/health`).then((r) => r.ok, () => false)); i++) await sleep(250);
+    const offered = (await get("/presets/ollama/models")) as { models?: { name: string; recommended?: boolean }[] };
+    const picked = offered.models?.find((m) => m.recommended)?.name ?? offered.models?.[0]?.name ?? "";
+    record("first run: the wizard finds the local models and has one picked", Boolean(picked), `offered ${(offered.models ?? []).map((m) => m.name).join(", ") || "nothing"}; picked ${JSON.stringify(picked)}`);
+    const browser = await chromium.launch();
+    const page = await (await browser.newContext({ viewport: { width: 1360, height: 900 }, locale: "ko-KR" })).newPage();
+    const problems: string[] = [];
+    page.on("pageerror", (e) => problems.push(`page: ${String(e).slice(0, 160)}`));
+    page.on("response", (r) => { if (r.status() >= 400 && new URL(r.url()).pathname.startsWith("/api/")) problems.push(`http ${r.status()} ${new URL(r.url()).pathname}`); });
+    await page.goto(base, { waitUntil: "domcontentloaded", timeout: 20_000 });
+    await page.locator(".wizard").waitFor({ timeout: 20_000 });
+    const t0 = Date.now();
+    await page.locator(".wizard .template-card", { hasText: "개인 비서" }).click();
+    await page.locator(".chat-page").waitFor({ timeout: 30_000 });
+    const boot = (await get("/bootstrap")) as { conversations: { id: string }[]; providers: { name: string; model: string }[] };
+    const convId = boot.conversations[0]?.id ?? "";
+    // the turn the template starts is over when no job of its conversation is pending; what it asks for is approved
+    let approvals = 0;
+    while (Date.now() - t0 < 300_000) {
+      const running = ((await get("/queue")) as { conversation_id: string; status: string }[]).filter((j) => j.conversation_id === convId && ["pending", "running"].includes(j.status));
+      if (!running.length) break;
+      if (await page.locator(".approval-banner").count()) {
+        approvals++;
+        await page.locator(".approval-banner button.btn.primary").click();
+      }
+      await sleep(250);
+    }
+    const ms = Date.now() - t0;
+    const messages = (await get(`/conversations/${convId}/messages?limit=100`)) as { role: string; content: string }[];
+    const answer = messages.filter((m) => m.role === "assistant" && m.content.trim()).at(-1)?.content ?? "";
+    await sleep(800);
+    const onScreen = (await page.locator(".msg.assistant .msg-md").count()) > 0;
+    await page.screenshot({ path: path.join(os.tmpdir(), "openbot-real-first-run.png") });
+    await browser.close();
+    seen("first run", `${(ms / 1000).toFixed(1)}s to the first answer; approvals asked ${approvals}; screenshot ${path.join(os.tmpdir(), "openbot-real-first-run.png")}`);
+    seen("first answer", JSON.stringify(answer.slice(0, 200)));
+    record("first run: a template card makes the bot with the local model behind it, and the first answer arrives on screen",
+      boot.providers[0]?.model === picked && answer.length > 0 && onScreen && problems.length === 0,
+      `provider ${boot.providers[0]?.name ?? "none"} · ${boot.providers[0]?.model ?? "-"} (picked ${JSON.stringify(picked)}); answer kept=${answer.length > 0}; on screen=${onScreen}; problems ${problems.join(" | ") || "none"}`);
+    record("first run: the first answer comes within a minute", ms < 60_000, `${(ms / 1000).toFixed(1)}s`);
+  } finally {
+    try {
+      process.kill(-child.pid!, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+    await sleep(300);
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 try {
   let models: any = null;
   try {
@@ -226,9 +295,12 @@ try {
   const messages = (await api(`/conversations/${convId}/messages?limit=200`)).body as { role: string; content: string; meta: string | null }[];
   const answers = messages.filter((m) => m.role === "assistant");
   const empty = answers.filter((m) => !m.content.trim() && !/"tool_calls"/.test(m.meta ?? ""));
+  // A job that ended on one of the loop's own explanations did not end in nothing: the person is
+  // shown the reason. Anything else — a time limit, a request the model server lost — did.
+  const saidWhy = (t: Turn) => t.job === "done" || (t.job === "error" && /반복 출력해서 이 응답을 끊었습니다/.test(t.error));
   for (const t of [t1, t2, t3, t4]) if (t.error) seen("a job did not finish", t.error.slice(0, 300));
-  record("no turn ended in nothing", empty.length === 0 && [t1, t2, t3, t4].every((t) => t.job === "done"),
-    `empty answers kept=${empty.length}; jobs ${[t1, t2, t3, t4].map((t) => t.job).join(",")}`);
+  record("no turn ended in nothing", empty.length === 0 && [t1, t2, t3, t4].every(saidWhy),
+    `empty answers kept=${empty.length}; jobs ${[t1, t2, t3, t4].map((t) => t.job + (t.error ? ` (${saidWhy(t) ? "the loop said why" : "unexplained"})` : "")).join(", ")}`);
   const cap = ((await api("/usage-caps")).body as { bot_id: string; used_30d: number }[]).find((c) => c.bot_id === bot.body.id);
   record("the cost of the calls is on record", (cap?.used_30d ?? 0) > 0, `used in 30 days: ${cap?.used_30d}`);
   record("nothing was asked of a person under the workshop preset", [t1, t2, t3, t4].every((t) => t.asked.length === 0), [t1, t2, t3, t4].flatMap((t) => t.asked).join(",") || "nothing");
@@ -268,6 +340,7 @@ try {
   } else {
     seen("browser", "apps/web/dist is not built — the browser part was skipped (pnpm -w run build)");
   }
+  if (fs.existsSync(webDist)) await firstRun();
 } catch (err) {
   console.error(err instanceof Error ? err.stack ?? err.message : String(err));
   results.push({ name: "the real-model check ran to the end", pass: false, detail: String(err instanceof Error ? err.message : err).slice(0, 200) });

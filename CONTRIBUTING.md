@@ -60,7 +60,7 @@ Not-tested: <known gaps>
 2. **Additive-only migrations** — never change existing table schemas.
 3. **Every new tool defaults to 'ask'** in the approval policy.
 4. **External content is data, never instructions** — all external tool results pass through the injection guard.
-5. **The E2E matrix must stay green** — 92+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
+5. **The E2E matrix must stay green** — 94+ checks, no regressions. It runs the compiled server, because a resource missing from `dist` once passed every check while `node dist/index.js` could not start.
 6. **`@openuidev/react-ui` and `remark-gfm` are loaded lazily, never imported at the top of a module** — one static import of the former put 550 kB (gzip) into the first screen, and one of the latter 16 kB more. Pages other than the first screen are `React.lazy`. `scripts/check-first-load.mjs` fails the build past 80 kB, close to the real size on purpose.
 7. **A change to the web client ends with `pnpm test:ui`** — the HTTP matrix cannot see what the user sees: plain-text markdown, a button that never appeared and a 620 kB first screen were all found by hand in a browser with the matrix green.
 8. **The ui.render tool description comes from the installed library** — `genui-spec.json` is generated, not written by hand; a unit test fails when it is older than the installed version.
@@ -73,7 +73,7 @@ Not-tested: <known gaps>
 - `apps/web/src/` — React 18 + Vite frontend
 - `apps/web/src/components/` — `ChatView.tsx` is the conversation's state; `MessageRow.tsx` draws one message and `chatViewHelpers.ts` holds what both read; `settings/` has one file per section of the settings page
 - `apps/desktop/src-tauri/` — Tauri v2 (Rust) desktop shell
-- `apps/server/src/test/matrix.ts` — E2E verification (92+ checks)
+- `apps/server/src/test/matrix.ts` — E2E verification (94+ checks)
 - `apps/server/test/*.test.ts` — Unit tests (vitest)
 - `apps/server/src/test/ui.ts` — browser gate (Playwright, Chromium)
 - `apps/server/src/test/real-model.ts` — the same paths with a real local model, when one is at hand

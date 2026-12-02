@@ -9,7 +9,7 @@ import { closeWsServer, handleUpgrade } from "./ws.js";
 import { originAllowed } from "./origin.js";
 import { wireDelegation } from "./agent/loop.js";
 import { startRoutineScheduler, stopRoutineScheduler } from "./routines.js";
-import { kickQueue } from "./queue.js";
+import { kickQueue, markRunningJobsInterrupted } from "./queue.js";
 import { db } from "./db.js";
 import { expirePendingOnBoot } from "./approvals.js";
 import { startTelegramGateway, stopTelegramGateway } from "./telegram.js";
@@ -31,8 +31,8 @@ import "./channels/phone.js";
 import "./channels/payment.js"; // registers phone/SMS tools
 wireDelegation();
 startRoutineScheduler();
-// orphaned 'running' jobs cannot survive a restart — fail them so the queue moves
-db.prepare("UPDATE queue_jobs SET status='error', result='interrupted by server restart', finished_at=? WHERE status='running'").run(Date.now());
+// orphaned 'running' jobs cannot survive a restart — mark interrupted so the operator can review partial effects before retrying
+markRunningJobsInterrupted();
 void kickQueue();
 pruneState();
 const pruneTimer = setInterval(pruneState, 24 * 60 * 60 * 1000);
@@ -123,6 +123,7 @@ async function gracefulShutdown(signal: string): Promise<void> {
     stopSlackGateway();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await closeWsServer();
+    markRunningJobsInterrupted("서버 종료로 중단됨 — 완료된 도구 작업을 확인한 뒤 리뷰 후 재시도하세요");
     closeAllPythonSessions();
     await closeAllBrowsers();
     try {

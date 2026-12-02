@@ -1,5 +1,5 @@
 import type { TeamPreview } from "./components/TeamSection";
-import type { Approval, AuditRow, Bootstrap, BotTemplate, CatalogEntry, Checkpoint, FileEntry, Job, Memory, Message, ModelPreset, NotificationRow, PolicyPreset, PresetModel, Prompt, SearchResults, Stats, Task, TtsProvider, UsageCap } from "./types";
+import type { Approval, AuditRow, Bootstrap, BotTemplate, CatalogEntry, Checkpoint, FileEntry, InterruptedJobReview, Job, Memory, Message, ModelPreset, NotificationRow, PolicyPreset, PresetModel, Prompt, SearchResults, Stats, Task, TtsProvider, UsageCap } from "./types";
 
 /** 저장된 접근 토큰 (서버 OPENBOT_AUTH_TOKEN 설정 시 필요) */
 export function authToken(): string {
@@ -191,11 +191,18 @@ export const api = {
   files: (scope: "memory" | "workspace", computerId?: string, botId?: string, path?: string) =>
     req<{ path: string; entries: FileEntry[] }>(`/files?scope=${scope}${computerId ? `&computerId=${computerId}` : ""}${botId ? `&botId=${botId}` : ""}${path ? `&path=${encodeURIComponent(path)}` : ""}`),
   fileContent: (scope: "memory" | "workspace", path: string, computerId?: string, botId?: string) =>
-    req<{ path: string; content: string }>(`/files/content?scope=${scope}&path=${encodeURIComponent(path)}${computerId ? `&computerId=${computerId}` : ""}${botId ? `&botId=${botId}` : ""}`),
+    req<{ path: string; content: string; mtimeMs?: number }>(`/files/content?scope=${scope}&path=${encodeURIComponent(path)}${computerId ? `&computerId=${computerId}` : ""}${botId ? `&botId=${botId}` : ""}`),
   fileContentUrl: (scope: "memory" | "workspace", path: string, computerId?: string, botId?: string) =>
     `/api/files/content?scope=${scope}&path=${encodeURIComponent(path)}${computerId ? `&computerId=${computerId}` : ""}${botId ? `&botId=${botId}` : ""}${authToken() ? `&token=${encodeURIComponent(authToken())}` : ""}`,
-  saveFile: (body: { scope: "memory" | "workspace"; path: string; content: string; computerId?: string; botId?: string }) =>
-    req<{ ok: boolean }>("/files/content", { method: "PUT", body: JSON.stringify(body) }),
+  saveFile: async (body: { scope: "memory" | "workspace"; path: string; content: string; computerId?: string; botId?: string; expectedMtimeMs?: number; force?: boolean }) => {
+    const res = await fetch("/api/files/content", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...authHeaders() },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; conflict?: boolean; error?: string; path?: string; mtimeMs?: number; currentMtimeMs?: number };
+    return { status: res.status, ...data };
+  },
   /** Not through req(): the status is part of the answer (409 = a file of that name is already there). */
   uploadFile: async (file: File, opts: { scope: "memory" | "workspace"; computerId?: string; botId?: string; path?: string; overwrite?: boolean }) => {
     const form = new FormData();
@@ -223,8 +230,17 @@ export const api = {
     req<Message[]>(`/conversations/${conversationId}/messages?before=${before}&limit=60`),
 
   jobs: () => req<Job[]>("/queue"),
+  interruptedJobs: () => req<InterruptedJobReview[]>("/queue/interrupted"),
   cancelJob: (id: string) => req<{ ok: boolean }>(`/queue/${id}/cancel`, { method: "POST" }),
-  approvals: (status?: string) => req<Approval[]>(`/approvals${status ? `?status=${status}` : ""}`),
+  retryJob: (id: string) => req<{ ok: boolean; retriedFrom: string; job: Job }>(`/queue/${id}/retry`, { method: "POST" }),
+  dismissJob: (id: string) => req<{ ok: boolean }>(`/queue/${id}/dismiss`, { method: "POST" }),
+  approvals: (status?: string, conversationId?: string) => {
+    const q = new URLSearchParams();
+    if (status) q.set("status", status);
+    if (conversationId) q.set("conversationId", conversationId);
+    const qs = q.toString();
+    return req<Approval[]>(`/approvals${qs ? `?${qs}` : ""}`);
+  },
   approveTool: (id: string, scope?: "once" | "conversation" | "always") =>
     req<{ ok: boolean; error?: string }>(`/approvals/${id}/approve`, { method: "POST", body: JSON.stringify({ scope: scope ?? "once" }) }),
   approvalAllows: () => req<{ scope: string; conversation_id: string; bot_id: string; tool: string; created_at: number }[]>("/approval-allows"),

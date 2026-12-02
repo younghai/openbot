@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Stats, FeedbackStats, ToolUsageRow, ModelUsageRow } from "../types";
+import type { Stats, FeedbackStats, ToolUsageRow, ModelUsageRow, InterruptedJobReview } from "../types";
 
 /** 플릿 대시보드: 봇별 활동·도구 호출·토큰·루틴 상태 + 전체 요약 + 만족도·도구 패턴·모델 사용량. */
 export function Dashboard(): JSX.Element {
   const [stats, setStats] = useState<Stats | null>(null);
   const [backupNote, setBackupNote] = useState("");
   const [channels, setChannels] = useState<Record<string, boolean>>({});
+  const [interrupted, setInterrupted] = useState<InterruptedJobReview[]>([]);
   const [feedback, setFeedback] = useState<FeedbackStats | null>(null);
   const [toolUsage, setToolUsage] = useState<ToolUsageRow[]>([]);
   const [modelUsage, setModelUsage] = useState<ModelUsageRow[]>([]);
@@ -14,6 +15,7 @@ export function Dashboard(): JSX.Element {
   useEffect(() => {
     api.stats().then(setStats).catch(() => setStats(null));
     api.channelStatus().then(setChannels).catch(() => setChannels({}));
+    api.interruptedJobs().then(setInterrupted).catch(() => setInterrupted([]));
     api.feedbackStats().then((r) => setFeedback({ up: r.up, down: r.down, satisfaction: r.satisfaction ?? null })).catch(() => setFeedback(null));
   }, []);
 
@@ -37,6 +39,41 @@ export function Dashboard(): JSX.Element {
           <div className="muted small">작업 {["backlog", "doing", "review", "done"].filter((k) => t.tasks[k]).map((k) => `${k}:${t.tasks[k]}`).join(" ")}</div>
         </div>
       </div>
+
+      {interrupted.length > 0 && (
+        <div className="card" style={{ marginTop: 12, borderColor: "var(--warn, #fbbf24)" }}>
+          <strong className="small">중단된 작업 ({interrupted.length})</strong>
+          <p className="muted small" style={{ margin: "4px 0 8px" }}>
+            서버 재시작으로 멈춘 작업입니다. 이미 실행된 도구 기록을 확인한 뒤 재시도하거나 무시하세요.
+          </p>
+          {interrupted.map(({ job, actions }) => (
+            <div key={job.id} className="row" style={{ justifyContent: "space-between", gap: 8, padding: "6px 0", borderTop: "1px solid var(--border)" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="small" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{job.prompt}</div>
+                <div className="muted small">
+                  {actions.length > 0
+                    ? `실행된 도구 ${actions.length}건: ${actions.map((a) => `${a.tool}(${a.decision})`).join(", ")}`
+                    : "중단 전 실행된 도구 기록 없음"}
+                </div>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  className="btn primary small"
+                  onClick={() => void api.retryJob(job.id).then(() => setInterrupted((prev) => prev.filter((x) => x.job.id !== job.id)))}
+                >
+                  리뷰 후 재시도
+                </button>
+                <button
+                  className="btn small"
+                  onClick={() => void api.dismissJob(job.id).then(() => setInterrupted((prev) => prev.filter((x) => x.job.id !== job.id)))}
+                >
+                  무시
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {stats.feedback && (
         <div className="card row" style={{ marginTop: 10 }}>

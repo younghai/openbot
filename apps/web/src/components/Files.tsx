@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Bootstrap, Checkpoint, FileEntry } from "../types";
+import { MessageText } from "./Markdown";
 
 /** 파일 워크스페이스: 메모리(md)·컴퓨터 워크스페이스 브라우저/미리보기/편집 + 체크포인트 복원 + 데이터 파일 올리기. */
 export function Files({ boot, onAskBot }: { boot: Bootstrap; onAskBot?: (botId: string, draft: string) => void }): JSX.Element {
@@ -8,8 +9,10 @@ export function Files({ boot, onAskBot }: { boot: Bootstrap; onAskBot?: (botId: 
   const [computerId, setComputerId] = useState("");
   const [dirPath, setDirPath] = useState("");
   const [entries, setEntries] = useState<FileEntry[]>([]);
-  const [selected, setSelected] = useState<{ path: string; content?: string; image?: boolean } | null>(null);
+  const [selected, setSelected] = useState<{ path: string; content?: string; image?: boolean; mtimeMs?: number } | null>(null);
   const [editBuffer, setEditBuffer] = useState<string>("");
+  const [previewMd, setPreviewMd] = useState(false);
+  const [saveConflict, setSaveConflict] = useState(false);
   const [note, setNote] = useState("");
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [botId, setBotId] = useState("");
@@ -56,23 +59,46 @@ export function Files({ boot, onAskBot }: { boot: Bootstrap; onAskBot?: (botId: 
 
   const openFile = async (name: string): Promise<void> => {
     const p = dirPath ? `${dirPath}/${name}` : name;
+    setSaveConflict(false);
+    setPreviewMd(false);
     if (/\.(png|jpe?g|webp|gif)$/i.test(name)) {
       setSelected({ path: p, image: true });
       return;
     }
     try {
       const r = await api.fileContent(fileScope, p, wsComputer, wsBot);
-      setSelected({ path: p, content: r.content });
+      setSelected({ path: p, content: r.content, mtimeMs: r.mtimeMs });
       setEditBuffer(r.content);
     } catch (e) {
       setNote(`열기 실패: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
-  const save = async (): Promise<void> => {
+  const save = async (force = false): Promise<void> => {
     if (!selected) return;
-    const r = await api.saveFile({ scope: fileScope, path: selected.path, content: editBuffer, computerId: wsComputer, botId: wsBot }).catch((e) => null);
-    setNote(r?.ok ? "저장됨" : "저장 실패");
+    setSaveConflict(false);
+    const r = await api
+      .saveFile({
+        scope: fileScope,
+        path: selected.path,
+        content: editBuffer,
+        computerId: wsComputer,
+        botId: wsBot,
+        expectedMtimeMs: selected.mtimeMs,
+        force,
+      })
+      .catch(() => null);
+    if (r?.status === 409 || r?.conflict) {
+      setSaveConflict(true);
+      setNote("다른 곳에서 파일이 수정되어 저장을 멈췄습니다. 초안은 유지됩니다.");
+      return;
+    }
+    if (r?.ok) {
+      setSelected((prev) => (prev ? { ...prev, content: editBuffer, mtimeMs: r.mtimeMs ?? prev.mtimeMs } : prev));
+      setNote("저장됨");
+    } else {
+      setNote(`저장 실패${r?.error ? `: ${r.error}` : ""}`);
+    }
   };
 
   const upload = async (files: File[], overwrite = false): Promise<void> => {
@@ -211,9 +237,33 @@ export function Files({ boot, onAskBot }: { boot: Bootstrap; onAskBot?: (botId: 
           {selected?.image && <img style={{ maxWidth: "100%", borderRadius: 8 }} src={api.fileContentUrl(scope, selected.path, wsComputer, wsBot)} alt={selected.path} />}
           {selected?.content !== undefined && (
             <>
-              <div className="muted small">{selected.path}</div>
-              <textarea className="file-editor" value={editBuffer} onChange={(e) => setEditBuffer(e.target.value)} rows={18} />
-              <button className="btn primary small" onClick={() => void save()}>저장</button>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <span className="muted small">{selected.path}</span>
+                {/\.md$/i.test(selected.path) && (
+                  <button className="btn small" onClick={() => setPreviewMd((v) => !v)}>
+                    {previewMd ? "편집" : "마크다운 미리보기"}
+                  </button>
+                )}
+              </div>
+              {saveConflict && (
+                <div className="card" role="alert" style={{ padding: "8px 10px", marginBottom: 8, borderColor: "var(--warn, #fbbf24)" }}>
+                  <div className="small">파일을 연 뒤에 외부(또는 봇)에서 변경되었습니다.</div>
+                  <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                    <button className="btn small" onClick={() => void openFile(selected.path.split("/").pop() ?? selected.path)}>최신 내용 불러오기</button>
+                    <button className="btn small warn-btn" onClick={() => void save(true)}>내 초안으로 덮어쓰기</button>
+                  </div>
+                </div>
+              )}
+              {previewMd ? (
+                <div className="card md" style={{ padding: 14, minHeight: 280 }}>
+                  <MessageText text={editBuffer} />
+                </div>
+              ) : (
+                <textarea className="file-editor" value={editBuffer} onChange={(e) => setEditBuffer(e.target.value)} rows={18} />
+              )}
+              <div className="row" style={{ gap: 8, marginTop: 6 }}>
+                <button className="btn primary small" onClick={() => void save(false)}>저장</button>
+              </div>
             </>
           )}
           {note && <p className="small feedback">{note}</p>}

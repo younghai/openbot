@@ -49,6 +49,7 @@ export function SecretApproval({ approval, onDone }: { approval: Approval; onDon
 function FeedbackRow({ m }: { m: Message }): JSX.Element {
   // the pressed button has to stay pressed: nothing on screen used to change after a click
   const [mine, setMine] = useState<"up" | "down" | null>(m.feedback ?? null);
+  const [savedPath, setSavedPath] = useState("");
   const rate = async (rating: "up" | "down"): Promise<void> => {
     const next = mine === rating ? null : rating;
     setMine(next);
@@ -60,8 +61,18 @@ function FeedbackRow({ m }: { m: Message }): JSX.Element {
       throw e;
     }
   };
+  const saveAsDoc = async (): Promise<void> => {
+    const firstLine = m.content.split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "").slice(0, 32) ?? "note";
+    const slug = firstLine.toLowerCase().replace(/[^a-z0-9가-힣]+/g, "-").replace(/^-|-$/g, "") || "note";
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    const docPath = `notes/${stamp}-${slug}.md`;
+    const r = await api.saveFile({ scope: "workspace", path: docPath, content: m.content }).catch(() => null);
+    setSavedPath(r?.ok ? docPath : "저장 실패");
+  };
   return (
     <div className="feedback-row">
+      <button className="icon-btn feedback" title="이 답변을 워크스페이스 문서로 저장" onClick={() => void saveAsDoc()}>📄</button>
+      {savedPath && <span className="muted small" style={{ marginRight: 6 }}>{savedPath.startsWith("notes/") ? `저장됨: ${savedPath}` : savedPath}</span>}
       <button className={`icon-btn feedback ${mine === "up" ? "on" : ""}`} title="좋아요" aria-pressed={mine === "up"} onClick={() => void rate("up")}>👍</button>
       <button className={`icon-btn feedback ${mine === "down" ? "on" : ""}`} title="별로예요" aria-pressed={mine === "down"} onClick={() => void rate("down")}>👎</button>
     </div>

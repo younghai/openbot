@@ -76,7 +76,7 @@ sourcesRouter.delete("/tool-sources/:id", (c) => {
 
 // ---------------------------------------------------------------- tool approvals + policies
 
-sourcesRouter.get("/approvals", (c) => c.json(listApprovals(c.req.query("status"))));
+sourcesRouter.get("/approvals", (c) => c.json(listApprovals(c.req.query("status"), c.req.query("conversationId"))));
 sourcesRouter.post("/approvals/:id/approve", async (c) => {
   const body = await c.req.json().catch(() => ({})) as { scope?: string };
   const scope = body.scope === "conversation" || body.scope === "always" ? body.scope : "once";

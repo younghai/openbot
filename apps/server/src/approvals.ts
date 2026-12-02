@@ -205,11 +205,13 @@ export function removeApprovalAllow(scope: string, conversationId: string, botId
   db.prepare("DELETE FROM approval_allows WHERE scope=? AND conversation_id=? AND bot_id=? AND tool=?").run(scope, conversationId, botId, tool);
 }
 
-export function listApprovals(status?: string): ApprovalRow[] {
-  if (status) {
-    return db.prepare("SELECT * FROM approvals WHERE status=? ORDER BY created_at DESC LIMIT 200").all(status) as unknown as ApprovalRow[];
-  }
-  return db.prepare("SELECT * FROM approvals ORDER BY created_at DESC LIMIT 200").all() as unknown as ApprovalRow[];
+export function listApprovals(status?: string, conversationId?: string): ApprovalRow[] {
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  if (status) { where.push("status=?"); params.push(status); }
+  if (conversationId) { where.push("conversation_id=?"); params.push(conversationId); }
+  const sql = `SELECT * FROM approvals ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY created_at DESC LIMIT 200`;
+  return db.prepare(sql).all(...params) as unknown as ApprovalRow[];
 }
 
 export function decideApproval(id: string, decision: "approved" | "denied", allowScope: AllowScope = "once"): { ok: boolean; error?: string } {

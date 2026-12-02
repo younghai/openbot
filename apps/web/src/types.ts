@@ -121,10 +121,15 @@ export interface Job {
   conversation_id: string;
   prompt: string;
   source: string;
-  status: "pending" | "running" | "done" | "cancelled" | "error";
+  status: "pending" | "running" | "done" | "cancelled" | "error" | "interrupted" | "retried";
   result: string | null;
   created_at: number;
   finished_at: number | null;
+}
+
+export interface InterruptedJobReview {
+  job: Job;
+  actions: { id: number; tool: string; decision: string; detail: string | null; created_at: number }[];
 }
 
 export interface Skill {

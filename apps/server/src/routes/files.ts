@@ -59,7 +59,7 @@ filesRouter.get("/files/content", (c) => {
       const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : ext === ".gif" ? "image/gif" : "image/jpeg";
       return new Response(new Uint8Array(fs.readFileSync(file)), { headers: { "content-type": mime } });
     }
-    return c.json({ path: c.req.query("path"), content: fs.readFileSync(file, "utf8") });
+    return c.json({ path: c.req.query("path"), content: fs.readFileSync(file, "utf8"), mtimeMs: Math.trunc(stat.mtimeMs) });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }
@@ -71,18 +71,31 @@ const SaveFile = z.object({
   botId: z.string().optional(),
   path: z.string().min(1).max(300),
   content: z.string().max(200_000),
+  expectedMtimeMs: z.number().optional(),
+  force: z.boolean().optional(),
 });
 
 filesRouter.put("/files/content", async (c) => {
   const parsed = SaveFile.safeParse(await c.req.json().catch(() => ({})));
   if (!parsed.success) return c.json({ error: "invalid body", issues: parsed.error.issues.slice(0, 3) }, 400);
   try {
-    const { scope, computerId, botId, path: rel, content } = parsed.data;
+    const { scope, computerId, botId, path: rel, content, expectedMtimeMs, force } = parsed.data;
     const root = resolveScope(scope, computerId, botId);
     const file = safeWorkspacePath(root, rel);
+    if (expectedMtimeMs !== undefined && !force && fs.existsSync(file)) {
+      const currentMtimeMs = Math.trunc(fs.statSync(file).mtimeMs);
+      if (currentMtimeMs !== Math.trunc(expectedMtimeMs)) {
+        return c.json(
+          { ok: false, conflict: true, error: "다른 곳에서 파일이 수정되었습니다", currentMtimeMs },
+          409
+        );
+      }
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     await fsp.writeFile(file, content, "utf8");
+    const mtimeMs = Math.trunc(fs.statSync(file).mtimeMs);
     audit(null, "fs.write", { via: "files-ui", path: rel }, "allow", `user edit via Files view (${scope})`);
-    return c.json({ ok: true });
+    return c.json({ ok: true, path: rel, mtimeMs });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }

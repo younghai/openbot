@@ -203,3 +203,79 @@ export function cancelByConversation(conversationId: string): number {
 export function listJobs(limit = 50): JobRow[] {
   return db.prepare("SELECT * FROM queue_jobs ORDER BY created_at DESC LIMIT ?").all(limit) as unknown as JobRow[];
 }
+
+export interface InterruptedActionSummary {
+  id: number;
+  tool: string;
+  decision: string;
+  detail: string | null;
+  created_at: number;
+}
+
+export interface InterruptedJobReview {
+  job: JobRow;
+  actions: InterruptedActionSummary[];
+}
+
+/** Mark any in-flight 'running' jobs as 'interrupted' on restart/shutdown so the user can review side effects before retrying. */
+export function markRunningJobsInterrupted(
+  reason = "서버 재시작으로 중단됨 — 완료된 도구 작업을 확인한 뒤 리뷰 후 재시도하세요"
+): number {
+  const rows = db.prepare("SELECT id FROM queue_jobs WHERE status='running'").all() as { id: string }[];
+  if (rows.length === 0) return 0;
+  db.prepare("UPDATE queue_jobs SET status='interrupted', result=?, finished_at=? WHERE status='running'").run(reason, now());
+  for (const r of rows) {
+    const updated = jobById(r.id);
+    if (updated) broadcast({ type: "queue.update", job: updated });
+  }
+  return rows.length;
+}
+
+/** Return interrupted jobs with any audit-logged tool actions already recorded during each run. */
+export function listInterruptedJobs(limit = 20): InterruptedJobReview[] {
+  const jobs = db
+    .prepare("SELECT * FROM queue_jobs WHERE status='interrupted' ORDER BY created_at DESC LIMIT ?")
+    .all(limit) as unknown as JobRow[];
+  return jobs.map((job) => ({
+    job,
+    actions: db
+      .prepare("SELECT id, tool, decision, detail, created_at FROM audit_log WHERE conversation_id=? AND created_at>=? ORDER BY id ASC LIMIT 25")
+      .all(job.conversation_id, job.created_at) as unknown as InterruptedActionSummary[],
+  }));
+}
+
+export function reviewInterruptedJob(jobId: string): InterruptedJobReview | null {
+  const job = jobById(jobId);
+  if (!job) return null;
+  const actions = db
+    .prepare("SELECT id, tool, decision, detail, created_at FROM audit_log WHERE conversation_id=? AND created_at>=? ORDER BY id ASC LIMIT 25")
+    .all(job.conversation_id, job.created_at) as unknown as InterruptedActionSummary[];
+  return { job, actions };
+}
+
+/** Explicitly retry an interrupted job after human review. Only transitions from 'interrupted' -> 'retried' once. */
+export function retryInterruptedJob(jobId: string): { ok: true; retriedFrom: string; job: JobRow } | { ok: false; code: 404 | 409; error: string } {
+  const job = jobById(jobId);
+  if (!job) return { ok: false, code: 404, error: "job not found" };
+  if (job.status !== "interrupted") {
+    return { ok: false, code: 409, error: `job is '${job.status}', only 'interrupted' jobs can be retried after review` };
+  }
+  const next = enqueueJob(job.bot_id, job.conversation_id, job.prompt, job.source, job.routine_id ?? undefined);
+  db.prepare("UPDATE queue_jobs SET status='retried', result=? WHERE id=? AND status='interrupted'").run(`retried as ${next.id}`, job.id);
+  const oldUpdated = jobById(job.id);
+  if (oldUpdated) broadcast({ type: "queue.update", job: oldUpdated });
+  return { ok: true, retriedFrom: job.id, job: next };
+}
+
+/** Dismiss an interrupted job after reviewing its partial effects without re-running it. */
+export function dismissInterruptedJob(jobId: string): { ok: true } | { ok: false; code: 404 | 409; error: string } {
+  const job = jobById(jobId);
+  if (!job) return { ok: false, code: 404, error: "job not found" };
+  if (job.status !== "interrupted") {
+    return { ok: false, code: 409, error: `job is '${job.status}', only 'interrupted' jobs can be dismissed` };
+  }
+  db.prepare("UPDATE queue_jobs SET status='cancelled', result='dismissed after review' WHERE id=? AND status='interrupted'").run(job.id);
+  const updated = jobById(job.id);
+  if (updated) broadcast({ type: "queue.update", job: updated });
+  return { ok: true };
+}

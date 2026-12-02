@@ -3,7 +3,7 @@ import { z } from "zod";
 import { db, uid, now } from "../db.js";
 import { getOrCreateDmConversation } from "../agent/loop.js";
 import { broadcast } from "../events.js";
-import { enqueueJob, listJobs, cancelJob } from "../queue.js";
+import { enqueueJob, listJobs, cancelJob, listInterruptedJobs, retryInterruptedJob, dismissInterruptedJob } from "../queue.js";
 import type { ChatAttachment } from "../chat.js";
 
 export const conversationsRouter = new Hono();
@@ -155,4 +155,13 @@ conversationsRouter.get("/audit", (c) => {
 });
 
 conversationsRouter.get("/queue", (c) => c.json(listJobs(100)));
+conversationsRouter.get("/queue/interrupted", (c) => c.json(listInterruptedJobs(20)));
 conversationsRouter.post("/queue/:id/cancel", (c) => c.json({ ok: cancelJob(c.req.param("id")) }));
+conversationsRouter.post("/queue/:id/retry", (c) => {
+  const res = retryInterruptedJob(c.req.param("id"));
+  return res.ok ? c.json(res, 202) : c.json({ error: res.error }, res.code);
+});
+conversationsRouter.post("/queue/:id/dismiss", (c) => {
+  const res = dismissInterruptedJob(c.req.param("id"));
+  return res.ok ? c.json(res) : c.json({ error: res.error }, res.code);
+});

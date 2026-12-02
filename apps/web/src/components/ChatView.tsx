@@ -61,7 +61,10 @@ export function ChatView({
     return () => mq.removeEventListener("change", onChange);
   }, []);
   const [showEdit, setShowEdit] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState<Approval | null>(null);
+  const [convApprovals, setConvApprovals] = useState<Approval[]>([]);
+  const [interruptedJob, setInterruptedJob] = useState<Job | null>(null);
+  const pendingApproval = useMemo(() => convApprovals.find((a) => a.status === "pending") ?? null, [convApprovals]);
+  const approvalReceipts = useMemo(() => convApprovals.filter((a) => a.status !== "pending").slice(0, 5).reverse(), [convApprovals]);
   const [thinkingChars, setThinkingChars] = useState(0);
   const [savedPrompts, setSavedPrompts] = useState<Prompt[]>([]);
   const [promptMatches, setPromptMatches] = useState<Prompt[]>([]);
@@ -126,17 +129,19 @@ export function ChatView({
     loadMessages();
     setActiveJob(bootJob);
     stickToBottom.current = true;
-    // a pending approval may have been requested while this view was closed — restore it
-    api.approvals("pending").then((rows) => {
-      const mine = rows.find((r) => r.conversation_id === conversationId);
-      if (mine) setPendingApproval(mine);
+    // restore pending approvals and recent approval receipts for this conversation (single mount fetch)
+    setConvApprovals([]);
+    setInterruptedJob(null);
+    api.approvals(undefined, conversationId).then((rows) => {
+      setConvApprovals(rows.slice(0, 20));
     }).catch(() => undefined);
-    // so does a job that failed while this view was closed: without this the conversation
-    // showed the question and then nothing (measured: first run on a broken model)
+    // so does a job that failed or was interrupted while this view was closed
     if (!bootJob) {
       api.jobs().then((jobs) => {
         const last = jobs.find((j) => j.conversation_id === conversationId);
-        if (last && (last.status === "error" || last.status === "cancelled")) {
+        if (last && last.status === "interrupted") {
+          setInterruptedJob(last);
+        } else if (last && (last.status === "error" || last.status === "cancelled")) {
           const raw = String(last.result ?? "");
           setFailure({ text: friendlyMessage(raw), cancelled: last.status === "cancelled", model: MODEL_ERROR.test(raw) || MODEL_ERROR.test(friendlyMessage(raw)) });
         }
@@ -170,21 +175,32 @@ export function ChatView({
         });
       }
       if (event.type === "approval.requested" && event.approval.conversation_id === conversationId) {
-        setPendingApproval(event.approval);
+        setConvApprovals((prev) => [event.approval, ...prev.filter((a) => a.id !== event.approval.id)].slice(0, 20));
         // voice approval during call mode: ask out loud, listen for yes/no
         if (callModeRef.current && event.approval) {
           handleVoiceApproval(event.approval);
         }
       }
       if (event.type === "approval.decided") {
-        setPendingApproval((p) => (p && p.id === event.id ? null : p));
+        setConvApprovals((prev) =>
+          prev.map((a) =>
+            a.id === event.id
+              ? { ...a, status: event.status, decided_at: Date.now() }
+              : a
+          )
+        );
       }
       if (event.type === "queue.update" && event.job.conversation_id === conversationId) {
         const st = event.job.status;
         if (st === "pending" || st === "running") {
           setActiveJob(event.job);
+          setInterruptedJob(null);
+        } else if (st === "interrupted") {
+          setActiveJob(null);
+          setInterruptedJob(event.job);
         } else {
           setActiveJob(null);
+          if (st === "retried" || st === "cancelled") setInterruptedJob((cur) => (cur?.id === event.job.id ? null : cur));
           setLiveTools([]);
           reloadAfterJob();
         }
@@ -444,31 +460,6 @@ export function ChatView({
         </div>
       )}
 
-      {pendingApproval && (
-        <div className="call-banner approval-banner">
-          {pendingApproval.tool === "computer.request_secret" ? (
-            <SecretApproval
-              approval={pendingApproval}
-              onDone={() => { setPendingApproval(null); loadMessages(); }}
-            />
-          ) : (
-            <>
-              <span>
-                {pendingApproval.tool === "computer.request_help"
-                  ? <>🙋 봇이 도움을 요청합니다 — <strong>{String(approvalArgs.reason ?? "")}</strong> <span className="muted small">승인하면 라이브 브라우저가 열리고, 그 단계를 직접 한 뒤 반납하면 봇이 이어서 진행합니다.</span></>
-                  : <>🔒 <code>{pendingApproval.tool}</code> 실행 승인 대기 중 <span className="muted small">{toolSummary(pendingApproval.tool, approvalArgs)}</span></>}
-              </span>
-              <button className="btn primary small" onClick={() => void api.approveTool(pendingApproval.id).then(() => setPendingApproval(null))}>
-                {pendingApproval.tool === "computer.request_help" ? "내가 직접 하겠습니다" : "승인"}
-              </button>
-              <button className="btn danger small" onClick={() => void api.denyTool(pendingApproval.id).then(() => setPendingApproval(null))}>
-                {pendingApproval.tool === "computer.request_help" ? "할 수 없음" : "거부"}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
       <div className={`chat-body ${showMemory ? "with-panel" : ""}`}>
         <div
           className="messages"
@@ -498,6 +489,95 @@ export function ChatView({
           {liveTools.map((t, i) => (
             <ToolCard key={`live-${i}-${t.tool}`} name={t.tool} args={t.args} result={t.result} pending={t.result === undefined} onAction={handleUiAction} />
           ))}
+          {approvalReceipts.map((r) => {
+            let parsedArgs: Record<string, unknown> = {};
+            try { parsedArgs = JSON.parse(r.args ?? "{}") as Record<string, unknown>; } catch { /* ignore */ }
+            const label = r.status === "approved" ? "승인됨" : r.status === "denied" ? "거부됨" : "만료됨";
+            const cls = r.status === "approved" ? "ok" : r.status === "denied" ? "bad" : "warn";
+            return (
+              <div key={`receipt-${r.id}`} className="card small" style={{ padding: "8px 12px", margin: "6px 0", opacity: 0.9 }}>
+                <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                  <span>
+                    <span className={`badge ${cls}`} style={{ marginRight: 6 }}>{label}</span>
+                    <code>{r.tool}</code>{" "}
+                    <span className="muted">{toolSummary(r.tool, parsedArgs)}</span>
+                  </span>
+                  {r.decided_at && <span className="muted">{new Date(r.decided_at).toLocaleTimeString()}</span>}
+                </div>
+              </div>
+            );
+          })}
+          {pendingApproval && (
+            <div className="card approval-banner" role="region" aria-label="도구 승인 요청" style={{ padding: "10px 14px", margin: "8px 0", borderColor: "var(--warn, #fbbf24)" }}>
+              {pendingApproval.tool === "computer.request_secret" ? (
+                <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <SecretApproval
+                    approval={pendingApproval}
+                    onDone={() => {
+                      setConvApprovals((prev) => prev.map((a) => (a.id === pendingApproval.id ? { ...a, status: "approved", decided_at: Date.now() } : a)));
+                      loadMessages();
+                    }}
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                    <span>
+                      {pendingApproval.tool === "computer.request_help"
+                        ? <>🙋 봇이 도움을 요청합니다 — <strong>{String(approvalArgs.reason ?? "")}</strong> <span className="muted small">승인하면 라이브 브라우저가 열리고, 직접 수행 후 반납하면 이어서 진행합니다.</span></>
+                        : <>🔒 <code>{pendingApproval.tool}</code> 실행 승인 대기 중 <span className="muted small">{toolSummary(pendingApproval.tool, approvalArgs)}</span></>}
+                    </span>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        className="btn primary small"
+                        onClick={() => void api.approveTool(pendingApproval.id, "once").then(() =>
+                          setConvApprovals((prev) => prev.map((a) => (a.id === pendingApproval.id ? { ...a, status: "approved", decided_at: Date.now() } : a)))
+                        )}
+                      >
+                        {pendingApproval.tool === "computer.request_help" ? "내가 직접 하겠습니다" : "승인"}
+                      </button>
+                      {pendingApproval.tool !== "computer.request_help" && (
+                        <button
+                          className="btn small"
+                          onClick={() => void api.approveTool(pendingApproval.id, "conversation").then(() =>
+                            setConvApprovals((prev) => prev.map((a) => (a.id === pendingApproval.id ? { ...a, status: "approved", decided_at: Date.now() } : a)))
+                          )}
+                        >
+                          이 대화 허용
+                        </button>
+                      )}
+                      <button
+                        className="btn danger small"
+                        onClick={() => void api.denyTool(pendingApproval.id).then(() =>
+                          setConvApprovals((prev) => prev.map((a) => (a.id === pendingApproval.id ? { ...a, status: "denied", decided_at: Date.now() } : a)))
+                        )}
+                      >
+                        {pendingApproval.tool === "computer.request_help" ? "할 수 없음" : "거부"}
+                      </button>
+                    </div>
+                  </div>
+                  <details style={{ marginTop: 6 }}>
+                    <summary className="muted small">서버 기록 실행 인자 보기</summary>
+                    <pre className="small" style={{ marginTop: 4, overflowX: "auto" }}>{JSON.stringify(approvalArgs, null, 2)}</pre>
+                  </details>
+                </>
+              )}
+            </div>
+          )}
+          {interruptedJob && (
+            <div className="card" role="status" style={{ padding: "10px 14px", margin: "8px 0", borderColor: "var(--warn, #fbbf24)" }}>
+              <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong className="small">중단된 작업</strong>
+                  <div className="muted small">{interruptedJob.result || "서버 재시작으로 중단되었습니다. 이미 수행된 작업을 확인한 뒤 재시도하세요."}</div>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn primary small" onClick={() => void api.retryJob(interruptedJob.id).then(() => setInterruptedJob(null))}>리뷰 후 재시도</button>
+                  <button className="btn small" onClick={() => void api.dismissJob(interruptedJob.id).then(() => setInterruptedJob(null))}>무시</button>
+                </div>
+              </div>
+            </div>
+          )}
           {(liveDelta || runningJob || thinkingChars > 0) && (
             <div className="msg assistant">
               <div className="avatar">{bot?.emoji ?? "🤖"}</div>

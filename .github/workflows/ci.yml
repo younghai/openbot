@@ -24,6 +24,9 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - name: Knip dead-code report (non-blocking)
+        run: pnpm knip --no-exit-code
       - run: pnpm typecheck
       - run: pnpm --filter @openbot/server test:unit
       - run: pnpm build

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": ["openbot-v2/**", "apps/desktop/**", "docs/**", "data/**"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs", "eslint.config.mjs"]
+    },
+    "apps/server": {
+      "entry": [
+        "src/index.ts",
+        "src/test/matrix.ts",
+        "src/test/ui.ts",
+        "src/test/real-model.ts",
+        "test/*.test.ts",
+        "test/setup.ts"
+      ],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "apps/web": {
+      "entry": ["src/main.tsx", "scripts/*.mjs"],
+      "project": ["src/**/*.{ts,tsx}"]
+    }
+  }
+}

@@ -400,11 +400,14 @@ export function App(): JSX.Element {
           )}
         </div>
 
-        <div className="side-footer muted small">
-          {boot.bots.length} 봇 · {boot.skills.length} 스킬
-          {authToken() && (
-            <button className="btn small" title="저장된 접근 토큰을 지우고 로그인 화면으로" style={{ marginLeft: 8 }} onClick={() => { localStorage.removeItem("openbotToken"); location.reload(); }}>로그아웃</button>
-          )}
+        <div className="side-footer muted small" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+          <span>{boot.bots.length} 봇 · {boot.skills.length} 스킬</span>
+          <span style={{ display: "inline-flex", gap: 6 }}>
+            <ThemeToggle />
+            {authToken() && (
+              <button className="btn small" title="저장된 접근 토큰을 지우고 로그인 화면으로" onClick={() => { localStorage.removeItem("openbotToken"); location.reload(); }}>로그아웃</button>
+            )}
+          </span>
         </div>
       </aside>
 
@@ -429,6 +432,32 @@ export function App(): JSX.Element {
       </main>
       </div>
     </>
+  );
+}
+
+function ThemeToggle(): JSX.Element {
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    const saved = localStorage.getItem("openbotTheme");
+    const initial = saved === "light" ? "light" : "dark";
+    document.documentElement.dataset.theme = initial;
+    return initial;
+  });
+  const toggle = (): void => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("openbotTheme", next);
+    window.dispatchEvent(new Event("openbot:theme"));
+  };
+  return (
+    <button
+      className="btn small"
+      type="button"
+      title={theme === "dark" ? "라이트 테마로 전환" : "다크 테마로 전환"}
+      onClick={toggle}
+    >
+      {theme === "dark" ? "☀️ 라이트" : "🌙 다크"}
+    </button>
   );
 }
 

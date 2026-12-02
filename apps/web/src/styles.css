@@ -19,6 +19,32 @@
   --glow: 0 0 20px rgba(108, 140, 255, 0.15);
 }
 
+:root[data-theme="light"] {
+  --bg: #f6f7fb;
+  --panel: rgba(255, 255, 255, 0.9);
+  --panel-solid: #ffffff;
+  --panel-2: rgba(241, 245, 249, 0.9);
+  --border: rgba(15, 23, 42, 0.12);
+  --border-glow: rgba(79, 110, 247, 0.35);
+  --text: #0f172a;
+  --muted: #475569;
+  --accent: #4f6ef7;
+  --accent-2: #7c3aed;
+  --accent-3: #db2777;
+  --accent-soft: rgba(79, 110, 247, 0.12);
+  --success: #059669;
+  --danger: #dc2626;
+  --warn: #d97706;
+  --info: #0284c7;
+  --glow: 0 2px 14px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="light"] .aurora {
+  background:
+    radial-gradient(ellipse 60% 40% at 20% 20%, rgba(79, 110, 247, 0.08), transparent),
+    radial-gradient(ellipse 50% 35% at 80% 10%, rgba(124, 58, 237, 0.05), transparent);
+}
+
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
 body {

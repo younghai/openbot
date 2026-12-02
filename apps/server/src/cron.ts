@@ -67,11 +67,7 @@ export function cronMatches(expr: string, date: Date): boolean {
 
 /** Human hint for common expressions (UI helper). */
 export function describeCron(expr: string): string {
-  try {
-    cronMatches(expr, new Date());
-  } catch (err) {
-    throw err;
-  }
+  cronMatches(expr, new Date());
   if (expr.trim() === "* * * * *") return "매분";
   const [m, h] = expr.trim().split(/\s+/);
   if (m.startsWith("*/") && h === "*") return `${m.slice(2)}분마다`;

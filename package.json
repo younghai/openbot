@@ -14,9 +14,18 @@
     "build": "pnpm --filter @openbot/web build && pnpm --filter @openbot/server build",
     "start": "pnpm --filter @openbot/server start",
     "typecheck": "pnpm --filter @openbot/server typecheck && pnpm --filter @openbot/web exec tsc --noEmit -p tsconfig.json",
+    "lint": "eslint apps/server/src apps/server/test apps/web/src",
+    "knip": "knip",
     "test": "pnpm --filter @openbot/server test",
     "test:ui": "pnpm --filter @openbot/server test:ui",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "knip": "^6.50.0",
+    "typescript-eslint": "^8.74.0"
   }
 }

@@ -29,9 +29,17 @@ export type OpenUITheme = React.ComponentType<{ children: React.ReactNode }>;
 
 let cachedTheme: OpenUITheme | null = null;
 
-function asDarkTheme(m: typeof import("@openuidev/react-ui")): OpenUITheme {
-  cachedTheme ??= function OpenUIDarkTheme({ children }: { children: React.ReactNode }) {
-    return <m.ThemeProvider mode="dark">{children}</m.ThemeProvider>;
+function asDynamicTheme(m: typeof import("@openuidev/react-ui")): OpenUITheme {
+  cachedTheme ??= function OpenUIAdaptiveTheme({ children }: { children: React.ReactNode }) {
+    const [mode, setMode] = React.useState<"dark" | "light">(() =>
+      document.documentElement.dataset.theme === "light" ? "light" : "dark"
+    );
+    React.useEffect(() => {
+      const onTheme = () => setMode(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+      window.addEventListener("openbot:theme", onTheme);
+      return () => window.removeEventListener("openbot:theme", onTheme);
+    }, []);
+    return <m.ThemeProvider mode={mode}>{children}</m.ThemeProvider>;
   };
   return cachedTheme;
 }
@@ -41,7 +49,7 @@ function asDarkTheme(m: typeof import("@openuidev/react-ui")): OpenUITheme {
  * as this arrives, so the page is never blank while the chunk loads.
  */
 export function loadOpenUITheme(): Promise<OpenUITheme> {
-  return loadUi().then(asDarkTheme);
+  return loadUi().then(asDynamicTheme);
 }
 
 /** The theme if the chunk is already in, else null — lets the first render be the final one. */
@@ -52,7 +60,7 @@ export function cachedOpenUITheme(): OpenUITheme | null {
 /** Fetches the chunk when the browser is idle, so the first chat opened does not wait for it. */
 export function prefetchOpenUI(): () => void {
   const idle = window.requestIdleCallback ?? ((fn: () => void) => setTimeout(fn, 200));
-  const handle = idle(() => void loadUi().then(asDarkTheme));
+  const handle = idle(() => void loadUi().then(asDynamicTheme));
   return () => {
     if (typeof handle === "number") cancelIdleCallback(handle);
     else clearTimeout(handle);

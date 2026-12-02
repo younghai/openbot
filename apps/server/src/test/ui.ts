@@ -754,6 +754,41 @@ try {
     await s.ctx.close();
   }
 
+  // ------------------------------------------------------------ theme toggle & save-as-doc preview
+  {
+    const s = await session(browser, { token: TOKEN });
+    const { page } = s;
+    await openApp(page);
+    await page.locator(".side-footer button", { hasText: "라이트" }).click();
+    await sleep(300);
+    const lightSet = await page.evaluate(() => document.documentElement.dataset.theme === "light");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitFor(async () => (await page.locator(".sidebar").count()) === 1, 15_000, "reloaded in light theme");
+    const lightKept = await page.evaluate(() => document.documentElement.dataset.theme === "light");
+    await page.locator(".side-footer button", { hasText: "다크" }).click();
+    await sleep(300);
+    const darkBack = await page.evaluate(() => document.documentElement.dataset.theme === "dark");
+    record("light/dark theme toggle persists across reload and returns to dark", lightSet && lightKept && darkBack, `light=${lightSet} kept=${lightKept} darkBack=${darkBack}`);
+
+    await page.locator(".sidebar .side-item", { hasText: "문지기" }).first().click();
+    await waitFor(async () => (await page.locator("button[title='이 답변을 워크스페이스 문서로 저장']").count()) >= 1, 15_000, "save-as-doc button visible");
+    await page.locator("button[title='이 답변을 워크스페이스 문서로 저장']").first().click();
+    const savedShown = await waitFor(async () => (await page.locator(".feedback-row", { hasText: "저장됨: notes/" }).count()) >= 1, 10_000, "saved doc confirmation");
+    await openSide(page, "📁 파일 · 지식");
+    await page.locator(".files-tabs button", { hasText: "워크스페이스" }).click();
+    await waitFor(async () => (await page.locator(".file-row", { hasText: "notes" }).count()) >= 1, 10_000, "notes folder listed");
+    await page.locator(".file-row", { hasText: "notes" }).first().click();
+    await waitFor(async () => (await page.locator(".file-row", { hasText: ".md" }).count()) >= 1, 10_000, "saved md file listed");
+    await page.locator(".file-row", { hasText: ".md" }).first().click();
+    const previewBtn = page.locator("button", { hasText: "마크다운 미리보기" });
+    const hasPreview = await waitFor(async () => (await previewBtn.count()) === 1, 10_000, "markdown preview button");
+    await previewBtn.click();
+    await sleep(400);
+    const renderedPreview = (await page.locator(".files-preview .card.md").count()) === 1;
+    record("save assistant answer as workspace doc and preview its markdown in Files", savedShown && hasPreview && renderedPreview && s.problems().length === 0, `saved=${savedShown} previewBtn=${hasPreview} rendered=${renderedPreview} problems=${JSON.stringify(s.problems().slice(0, 3))}`);
+    await s.ctx.close();
+  }
+
   await browser.close();
 } catch (err) {
   console.error(err instanceof Error ? err.stack ?? err.message : String(err));

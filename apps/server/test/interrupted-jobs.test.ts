@@ -7,6 +7,7 @@ import {
   retryInterruptedJob,
   reviewInterruptedJob,
 } from "../src/queue.js";
+import { conversationsRouter } from "../src/routes/conversations.js";
 
 describe("interrupted job review and retry lifecycle", () => {
   it("marks running jobs interrupted, surfaces recorded side effects, and retries once safely", () => {
@@ -58,5 +59,40 @@ describe("interrupted job review and retry lifecycle", () => {
     );
     expect(dismissInterruptedJob(job2)).toEqual({ ok: true });
     expect(dismissInterruptedJob(job2)).toMatchObject({ ok: false, code: 409 });
+  });
+
+  it("exposes interrupted list, retry (202/409), and dismiss over HTTP routes", async () => {
+    const botId = `bot-http-${uid()}`;
+    const convId = `conv-http-${uid()}`;
+    const j1 = `job-http-1-${uid()}`;
+    const j2 = `job-http-2-${uid()}`;
+    const t = now();
+    db.prepare("INSERT INTO bots (id, name, emoji, persona, status, created_at) VALUES (?,?,?,?,?,?)").run(
+      botId, "HttpRetryBot", "🔁", "test", "paused", t
+    );
+    db.prepare("INSERT INTO conversations (id, kind, title, bot_id, created_at) VALUES (?,?,?,?,?)").run(
+      convId, "dm", "Http Retry DM", botId, t
+    );
+    db.prepare("INSERT INTO queue_jobs (id, bot_id, conversation_id, prompt, source, status, created_at) VALUES (?,?,?,?,?,?,?)").run(
+      j1, botId, convId, "http retry task", "user", "interrupted", t
+    );
+    db.prepare("INSERT INTO queue_jobs (id, bot_id, conversation_id, prompt, source, status, created_at) VALUES (?,?,?,?,?,?,?)").run(
+      j2, botId, convId, "http dismiss task", "user", "interrupted", t
+    );
+
+    const listRes = await conversationsRouter.request("/queue/interrupted");
+    expect(listRes.status).toBe(200);
+    const items = (await listRes.json()) as { job: { id: string } }[];
+    expect(items.some((x) => x.job.id === j1)).toBe(true);
+
+    const retry1 = await conversationsRouter.request(`/queue/${j1}/retry`, { method: "POST" });
+    expect(retry1.status).toBe(202);
+    const retry2 = await conversationsRouter.request(`/queue/${j1}/retry`, { method: "POST" });
+    expect(retry2.status).toBe(409);
+
+    const dismiss1 = await conversationsRouter.request(`/queue/${j2}/dismiss`, { method: "POST" });
+    expect(dismiss1.status).toBe(200);
+    const dismiss2 = await conversationsRouter.request(`/queue/${j2}/dismiss`, { method: "POST" });
+    expect(dismiss2.status).toBe(409);
   });
 });

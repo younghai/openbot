@@ -1,5 +1,7 @@
+import http from "node:http";
 import { describe, expect, it } from "vitest";
 import { assertPublicHttpUrl, assertPublicHttpUrlAsync, isPublicAddress } from "../src/tools/gateway.js";
+import { fetchPublic } from "../src/tools/browserTools.js";
 
 describe("DNS and IPv4/IPv6 SSRF guard", () => {
   it("distinguishes public and private/special IPv4 and IPv6 addresses", () => {
@@ -51,5 +53,23 @@ describe("DNS and IPv4/IPv6 SSRF guard", () => {
 
     const ok = await assertPublicHttpUrlAsync("https://example.com/ok", async () => [{ address: "93.184.216.34" }]);
     expect(ok.href).toBe("https://example.com/ok");
+  });
+
+  it("blocks HTTP 302 redirects pointing at private/metadata addresses", async () => {
+    const srv = http.createServer((_req, res) => {
+      res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    const prevAllow = process.env.OPENBOT_SSRF_ALLOW_HOSTS;
+    process.env.OPENBOT_SSRF_ALLOW_HOSTS = `127.0.0.1:${port}`;
+    try {
+      await expect(fetchPublic(`http://127.0.0.1:${port}/hop`)).rejects.toThrow(/blocked/i);
+    } finally {
+      if (prevAllow === undefined) delete process.env.OPENBOT_SSRF_ALLOW_HOSTS;
+      else process.env.OPENBOT_SSRF_ALLOW_HOSTS = prevAllow;
+      srv.close();
+    }
   });
 });

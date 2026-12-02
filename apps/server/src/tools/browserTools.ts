@@ -4,7 +4,7 @@ import { registerTool, assertPublicHttpUrlAsync, ToolDenial } from "./gateway.js
 
 const MAX_REDIRECTS = 5;
 
-async function fetchPublic(initialRaw: string): Promise<{ url: URL; res: Response }> {
+export async function fetchPublic(initialRaw: string): Promise<{ url: URL; res: Response }> {
   let current = await assertPublicHttpUrlAsync(initialRaw);
   const headers = {
     "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 OpenBot/0.1",

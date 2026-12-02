@@ -23,7 +23,8 @@ modelsRouter.get("/presets/:id/models", async (c) => {
     const models = await presetModels(c.req.param("id"));
     return c.json({ ok: true, models });
   } catch (err) {
-    return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 502);
+    // Discovery is an availability probe (e.g. first-run wizard checks local Ollama on a VPS without it).
+    return c.json({ ok: false, models: [], error: err instanceof Error ? err.message : String(err) });
   }
 });
 

@@ -324,11 +324,14 @@ let teamComputerId = "";
   record("computer isolation (team vs private)", Boolean(isolated), `alpha=${aPwd} beta=${bPwd}`);
 }
 
-// 7. docker provider unavailable message
+// 7. docker provider status probe (available when docker daemon runs, graceful 503 otherwise)
 {
   const r = await api("/api/computers", { method: "POST", body: JSON.stringify({ name: "SandboxBox", kind: "team", provider: "docker" }) });
   const t = await api(`/api/computers/${r.body.id}/test`, { method: "POST" });
-  record("docker provider graceful unavailability", t.status === 503 && /docker/.test(t.body?.detail ?? ""), `create=${r.status} test=${t.status} detail="${t.body?.detail}"`);
+  const okProbe =
+    (t.status === 200 && t.body?.available === true && /docker/i.test(t.body?.detail ?? "")) ||
+    (t.status === 503 && /docker/i.test(t.body?.detail ?? ""));
+  record("docker provider status probe", okProbe, `create=${r.status} test=${t.status} detail="${t.body?.detail}"`);
 }
 
 // 8. remote providers status detail
@@ -844,7 +847,10 @@ let fixProviderId = "";
   const toolMsg = msgs.reverse().find((m) => m.role === "tool" && m.tool_name === "desktop.screenshot");
   const result = toolMsg ? JSON.parse(toolMsg.tool_result) : null;
   const ok = Boolean(result?.mediaPath);
-  record("desktop screenshot (macOS)", Boolean(toolMsg) && (ok || /permission|screencapture/i.test(result?.error ?? "")), ok ? `media=${result.mediaPath} bytes=${result.bytes}` : `error="${result?.error?.slice(0, 80)}"`);
+  const expectedError = process.platform === "darwin"
+    ? /permission|screencapture/i.test(result?.error ?? "")
+    : /implemented for macOS/i.test(result?.error ?? "");
+  record("desktop screenshot (macOS)", Boolean(toolMsg) && (ok || expectedError), ok ? `media=${result.mediaPath} bytes=${result.bytes}` : `error="${result?.error?.slice(0, 80)}"`);
 }
 
 // 22. persistence across restart

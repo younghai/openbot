@@ -27,8 +27,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm --filter @openbot/server test:unit
       - run: pnpm build
-      - run: pnpm --filter @openbot/server test
       - run: pnpm --filter @openbot/server exec playwright install --with-deps chromium
+      - run: pnpm --filter @openbot/server test
       - run: pnpm test:ui
 
   docker-smoke:

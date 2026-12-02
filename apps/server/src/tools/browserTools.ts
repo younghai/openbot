@@ -1,6 +1,32 @@
-import { registerTool, assertPublicHttpUrl } from "./gateway.js";
+import { registerTool, assertPublicHttpUrlAsync, ToolDenial } from "./gateway.js";
 
 // ---------------------------------------------------------------- browser
+
+const MAX_REDIRECTS = 5;
+
+async function fetchPublic(initialRaw: string): Promise<{ url: URL; res: Response }> {
+  let current = await assertPublicHttpUrlAsync(initialRaw);
+  const headers = {
+    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 OpenBot/0.1",
+    accept: "text/html,application/json,text/plain,*/*",
+  };
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const res = await fetch(current, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) return { url: current, res };
+      if (hop === MAX_REDIRECTS) throw new ToolDenial("too many redirects");
+      current = await assertPublicHttpUrlAsync(new URL(location, current).href);
+      continue;
+    }
+    return { url: current, res };
+  }
+  throw new ToolDenial("too many redirects");
+}
 
 registerTool({
   name: "browser.fetch",
@@ -11,12 +37,7 @@ registerTool({
     required: ["url"],
   },
   async execute(_ctx, args) {
-    const url = assertPublicHttpUrl(String(args.url ?? ""));
-    const res = await fetch(url, {
-      headers: { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 OpenBot/0.1", accept: "text/html,application/json,text/plain,*/*" },
-      redirect: "follow",
-      signal: AbortSignal.timeout(20_000),
-    });
+    const { url, res } = await fetchPublic(String(args.url ?? ""));
     const contentType = res.headers.get("content-type") ?? "";
     const raw = (await res.text()).slice(0, 2_000_000);
     if (contentType.includes("json")) {

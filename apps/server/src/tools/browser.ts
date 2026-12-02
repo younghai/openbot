@@ -2,7 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { MEDIA_DIR, DATA_DIR } from "../config.js";
-import { registerTool, assertPublicHttpUrl, type ToolContext } from "./gateway.js";
+import { registerTool, assertPublicHttpUrlAsync, type ToolContext } from "./gateway.js";
 
 /**
  * Interactive browser control (rakazo-style embedded browser) via Playwright.
@@ -38,7 +38,7 @@ interface PwBrowser {
   newPage(opts?: unknown): Promise<PwPage>;
   contexts(): { pages(): PwPage[] }[];
 }
-interface PwPersistentContext extends PwBrowser {}
+type PwPersistentContext = PwBrowser;
 interface PlaywrightModule {
   chromium: {
     launch(opts?: unknown): Promise<PwBrowser>;
@@ -161,7 +161,7 @@ registerTool({
     required: ["url"],
   },
   async execute(ctx, args) {
-    const url = assertPublicHttpUrl(String(args.url ?? ""));
+    const url = await assertPublicHttpUrlAsync(String(args.url ?? ""));
     const session = await getSession(ctx);
     await session.page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
     const digest = await pageDigest(session.page);

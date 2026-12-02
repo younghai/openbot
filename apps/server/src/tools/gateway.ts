@@ -1,3 +1,5 @@
+import { lookup as dnsLookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import { db, uid, now, type BotRow, type ComputerRow } from "../db.js";
 import { chainAsks, requestApproval, scopedAllowActive } from "../approvals.js";
@@ -72,17 +74,61 @@ export function safeWorkspacePath(workspaceRoot: string, requested: string): str
   return resolved;
 }
 
-const PRIVATE_HOST_PATTERNS = [
-  /^localhost$/i,
-  /^127\./,
-  /^0\.0\.0\.0$/,
-  /^::1$/,
-  /^\[::1\]$/,
-  /^10\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^169\.254\./,
-];
+/** True only for globally routable IPv4 or IPv6 addresses (blocks loopback, RFC1918, CGNAT, link-local, multicast, ULA, and IPv4-mapped private IPv6). */
+export function isPublicAddress(address: string): boolean {
+  const ip = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const mappedV4 = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mappedV4) return isPublicAddress(mappedV4[1]);
+  // Node's URL normalizes ::ffff:127.0.0.1 into ::ffff:7f00:1
+  const mappedHex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    return isPublicAddress(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+  }
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split(".").map(Number);
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || b === 0 || b === 2)) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0)
+    );
+  }
+  if (isIP(ip) === 6) {
+    let normalized: string;
+    try {
+      normalized = new URL(`http://[${ip}]`).hostname.slice(1, -1).toLowerCase();
+    } catch {
+      return false;
+    }
+    const second = Number.parseInt(normalized.split(":")[1] || "0", 16);
+    if (normalized.startsWith("2001:") && second < 0x200) return false;
+    if (normalized.startsWith("3fff:") && second < 0x1000) return false;
+    return /^[23][0-9a-f]{3}:/.test(normalized) && !/^(2001:(0:|db8:|10:|20:)|2002:)/.test(normalized);
+  }
+  return false;
+}
+
+function isSsrfAllowlisted(url: URL): boolean {
+  // 명시적 허용 목록 (OPENBOT_SSRF_ALLOW_HOSTS) — 로컬 픽스처·사내 프록시 같은 의도적 탈출구.
+  // 항목 형식: host | host:port | host:port/path-prefix (정확한 host[:port]와 path 접두가 모두 일치해야 통과).
+  const allowEntries = (process.env.OPENBOT_SSRF_ALLOW_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean);
+  return allowEntries.some((entry) => {
+    const [hostPort, pathPrefix] = entry.split("/");
+    const [h, p] = hostPort.split(":");
+    if (url.hostname !== h) return false;
+    if (p && url.port !== p) return false;
+    if (pathPrefix && !url.pathname.startsWith("/" + pathPrefix)) return false;
+    return true;
+  });
+}
 
 export function assertPublicHttpUrl(raw: string): URL {
   let url: URL;
@@ -94,20 +140,39 @@ export function assertPublicHttpUrl(raw: string): URL {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new ToolDenial(`only http(s) URLs are allowed, got ${url.protocol}`);
   }
-  // 명시적 허용 목록 (OPENBOT_SSRF_ALLOW_HOSTS) — 로컬 픽스처·사내 프록시 같은 의도적 탈출구.
-  // 항목 형식: host | host:port | host:port/path-prefix (정확한 host[:port]와 path 접두가 모두 일치해야 통과).
-  // 미설정 시 기존 동작 그대로(전면 차단) — 감사·SSRF 정책 테스트가 이 차단에 의존한다.
-  const allowEntries = (process.env.OPENBOT_SSRF_ALLOW_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean);
-  const allowed = allowEntries.some((entry) => {
-    const [hostPort, pathPrefix] = entry.split("/");
-    const [h, p] = hostPort.split(":");
-    if (url.hostname !== h) return false;
-    if (p && url.port !== p) return false;
-    if (pathPrefix && !url.pathname.startsWith("/" + pathPrefix)) return false;
-    return true;
-  });
-  if (PRIVATE_HOST_PATTERNS.some((re) => re.test(url.hostname)) && !allowed) {
+  if (url.username || url.password) {
+    throw new ToolDenial("URLs with embedded credentials are blocked");
+  }
+  if (isSsrfAllowlisted(url)) return url;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
     throw new ToolDenial(`target host '${url.hostname}' is a private/loopback address and is blocked`);
+  }
+  if (isIP(host) !== 0 && !isPublicAddress(host)) {
+    throw new ToolDenial(`target host '${url.hostname}' is a private/loopback address and is blocked`);
+  }
+  return url;
+}
+
+export type DnsLookupFn = (hostname: string) => Promise<{ address: string }[]>;
+
+/** Full SSRF check including DNS resolution so public hostnames resolving to private IPs are blocked. */
+export async function assertPublicHttpUrlAsync(
+  raw: string,
+  resolve: DnsLookupFn = (h) => dnsLookup(h, { all: true })
+): Promise<URL> {
+  const url = assertPublicHttpUrl(raw);
+  if (isSsrfAllowlisted(url)) return url;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isIP(host) !== 0) return url;
+  let records: { address: string }[];
+  try {
+    records = await resolve(host);
+  } catch {
+    throw new ToolDenial(`could not resolve host '${url.hostname}'`);
+  }
+  if (!records.length || records.some((r) => !isPublicAddress(r.address))) {
+    throw new ToolDenial(`target host '${url.hostname}' resolves to a private/loopback address and is blocked`);
   }
   return url;
 }

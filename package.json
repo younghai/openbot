@@ -2,6 +2,10 @@
   "name": "openbot",
   "private": true,
   "version": "0.1.0",
+  "packageManager": "pnpm@10.9.0",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "description": "Self-hosted AI teammate platform (Grok Bot alternative), inspired by rakazo / CopilotKit OpenBot / nightly-labs openbot",
   "scripts": {
     "dev": "pnpm --filter @openbot/server dev & pnpm --filter @openbot/web dev & wait",
@@ -11,6 +15,8 @@
     "start": "pnpm --filter @openbot/server start",
     "typecheck": "pnpm --filter @openbot/server typecheck && pnpm --filter @openbot/web exec tsc --noEmit -p tsconfig.json",
     "test": "pnpm --filter @openbot/server test",
-    "test:ui": "pnpm --filter @openbot/server test:ui"
+    "test:ui": "pnpm --filter @openbot/server test:ui",
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs"
   }
 }

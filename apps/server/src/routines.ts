@@ -4,12 +4,15 @@ import { getOrCreateDmConversation, insertMessage } from "./agent/loop.js";
 import { enqueueJob } from "./queue.js";
 import { broadcast } from "./events.js";
 
+let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+
 /**
  * Scan every 15s. A routine fires when the current minute matches its cron and the
  * routine has not already fired in this minute (checked via last_run_at).
  */
 export function startRoutineScheduler(): void {
-  setInterval(() => {
+  if (schedulerTimer) return;
+  schedulerTimer = setInterval(() => {
     const routines = db.prepare("SELECT * FROM routines WHERE enabled=1").all() as unknown as RoutineRow[];
     const nowMs = now();
     const nowDate = new Date(nowMs);
@@ -68,4 +71,10 @@ export function startRoutineScheduler(): void {
       }
     }
   }, 15_000);
+}
+
+export function stopRoutineScheduler(): void {
+  if (!schedulerTimer) return;
+  clearInterval(schedulerTimer);
+  schedulerTimer = null;
 }

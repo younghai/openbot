@@ -686,9 +686,15 @@ let fixProviderId = "";
   const result = toolMsg ? JSON.parse(toolMsg.tool_result) : null;
   const denied = result?.exitCode !== 0 || /sandbox|Operation not permitted|not permitted/i.test(String(result?.stderr ?? ""));
   const leaked = String(result?.stdout ?? "").includes("v1:");
-  record("terminal read confinement (sandbox-exec)",
-    s.status === "done" && denied && !leaked,
-    `exit=${result?.exitCode} denied=${denied} leaked=${leaked} stderr="${String(result?.stderr ?? "").slice(0, 60)}"`);
+  if (process.platform === "darwin") {
+    record("terminal read confinement (sandbox-exec)",
+      s.status === "done" && denied && !leaked,
+      `exit=${result?.exitCode} denied=${denied} leaked=${leaked} stderr="${String(result?.stderr ?? "").slice(0, 60)}"`);
+  } else {
+    record("terminal read confinement (sandbox-exec, macOS only)",
+      s.status === "done" && Boolean(toolMsg),
+      `platform=${process.platform} (Seatbelt unavailable; terminal exit=${result?.exitCode})`);
+  }
 }
 
 // 17s. telegram user allowlist: strangers refused, allowed user works
@@ -920,7 +926,8 @@ let fixProviderId = "";
   const noToken = await fetch(`${base2}/api/bootstrap`);
   const badToken = await fetch(`${base2}/api/bootstrap`, { headers: { authorization: "Bearer wrong" } });
   const goodToken = await fetch(`${base2}/api/bootstrap`, { headers: { authorization: `Bearer ${AUTH}` } });
-  const qToken = await fetch(`${base2}/api/bootstrap?token=${encodeURIComponent(AUTH)}`);
+  const qTokenBlocked = await fetch(`${base2}/api/bootstrap?token=${encodeURIComponent(AUTH)}`);
+  const qTokenMedia = await fetch(`${base2}/api/media/nonexistent.png?token=${encodeURIComponent(AUTH)}`);
   // WS without token must be rejected (socket destroyed → connection error)
   let wsBlocked = false;
   try {
@@ -934,8 +941,8 @@ let fixProviderId = "";
     wsBlocked = true;
   }
   record("access token auth (OPENBOT_AUTH_TOKEN)",
-    up && healthOpen?.ok === true && noToken.status === 401 && badToken.status === 401 && goodToken.status === 200 && qToken.status === 200 && wsBlocked,
-    `health=${healthOpen?.ok} noToken=${noToken.status} bad=${badToken.status} good=${goodToken.status} query=${qToken.status} wsBlocked=${wsBlocked}`);
+    up && healthOpen?.ok === true && noToken.status === 401 && badToken.status === 401 && goodToken.status === 200 && qTokenBlocked.status === 401 && qTokenMedia.status === 404 && wsBlocked,
+    `health=${healthOpen?.ok} noToken=${noToken.status} bad=${badToken.status} good=${goodToken.status} qApi=${qTokenBlocked.status} qMedia=${qTokenMedia.status} wsBlocked=${wsBlocked}`);
   try { process.kill(-authServer.pid!, "SIGKILL"); } catch { /* already gone */ }
   await fsp.rm(authData, { recursive: true, force: true }).catch(() => undefined);
 }

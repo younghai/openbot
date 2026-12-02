@@ -209,4 +209,20 @@ export function startDiscordGateway(): void {
   })();
 }
 
-setInterval(() => { if (!running && token()) startDiscordGateway(); }, 15_000).unref?.();
+export function ensureDiscordGateway(): void {
+  if (!running && token()) startDiscordGateway();
+}
+
+export function stopDiscordGateway(): void {
+  running = false;
+  clearInterval(discordPollCheck);
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  try { ws?.close(); } catch { /* ignore */ }
+  ws = null;
+}
+
+const discordPollCheck = setInterval(() => { if (!running && token()) startDiscordGateway(); }, 15_000);
+discordPollCheck.unref?.();

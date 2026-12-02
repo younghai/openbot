@@ -5,7 +5,7 @@ import os from "node:os";
 import { registerTool, retryHint } from "./gateway.js";
 import { COMMON_PACKAGES, describeEnv, pythonHint, type PythonEnv } from "./pythonHints.js";
 import { ensureWorkspace, workspaceFor } from "../computers/index.js";
-import { ensureProfile } from "../computers/local.js";
+import { ensureProfile, sanitizedChildEnv } from "../computers/local.js";
 
 /**
  * 상태 유지 Python 인터프리터 (code-interpreter 패턴): 봇별로 python3 -i 프로세스가
@@ -100,13 +100,10 @@ function spawnSession(workspace: string): PySession {
   const argv = sb ? ["/usr/bin/sandbox-exec", "-f", sb, py, "-i", "-q"] : [py, "-i", "-q"];
   const proc = spawn(argv[0], argv.slice(1), {
     cwd: workspace,
-    env: {
-      ...process.env,
-      HOME: os.homedir(),
-      PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+    env: sanitizedChildEnv(process.env, {
       PYTHONUNBUFFERED: "1",
       PYTHONDONTWRITEBYTECODE: "1",
-    },
+    }),
     stdio: ["pipe", "pipe", "pipe"],
   });
   proc.stdin?.write(`exec(open("${RUNNER_NAME}").read())\n`);
@@ -127,6 +124,13 @@ function spawnSession(workspace: string): PySession {
 /** 봇이 삭제될 때 그 봇의 인터프리터 프로세스를 종료한다 (idle reaper를 15분 기다리지 않는다). */
 export function closeBotPythonSession(botId: string): void {
   killSession(botId);
+}
+
+/** Close every active Python REPL child process during server shutdown. */
+export function closeAllPythonSessions(): void {
+  for (const key of [...sessions.keys()]) {
+    killSession(key);
+  }
 }
 
 function killSession(key: string): void {

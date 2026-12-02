@@ -1,8 +1,37 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const VERSION = "0.1.0";
 export const PORT = Number(process.env.OPENBOT_PORT || 8940);
+export const HOST = (process.env.OPENBOT_HOST || "127.0.0.1").trim();
+export const ALLOW_UNAUTHENTICATED_PUBLIC = process.env.OPENBOT_ALLOW_UNAUTHENTICATED === "1";
+
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+export function assertSafeBinding(host: string, authEnabled: boolean, allowUnauthenticated = false): void {
+  if (isLoopbackHost(host) || authEnabled || allowUnauthenticated) return;
+  throw new Error(
+    `Refusing to bind ${host} without OPENBOT_AUTH_TOKEN. Set OPENBOT_AUTH_TOKEN for remote/VPS access, bind 127.0.0.1 for local use, or set OPENBOT_ALLOW_UNAUTHENTICATED=1 to override intentionally.`
+  );
+}
+
+export function resolveWebDist(
+  serverFileUrl: string,
+  envDist: string | undefined = process.env.OPENBOT_WEB_DIST,
+  exists: (p: string) => boolean = fs.existsSync
+): string {
+  if (envDist?.trim()) return path.resolve(envDist.trim());
+  const dir = path.dirname(fileURLToPath(serverFileUrl));
+  const monorepoDist = path.resolve(dir, "../../web/dist");
+  if (exists(monorepoDist)) return monorepoDist;
+  const containerDist = path.resolve(dir, "../web-dist");
+  if (exists(containerDist)) return containerDist;
+  return monorepoDist;
+}
 
 function repoRoot(): string {
   // server runs from apps/server; data lives at repo root /data

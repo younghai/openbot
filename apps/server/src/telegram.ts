@@ -171,15 +171,17 @@ export function startTelegramGateway(): void {
   wireOutbound();
   notify("system", "Telegram 채널 연결됨", "메시지가 봇으로, 승인 요청이 버튼으로 전달됩니다.");
   void (async function poll(): Promise<void> {
-    for (;;) {
+    while (running) {
       try {
         if (!token()) { running = false; return; }
         const res = (await tg("getUpdates", { offset, timeout: 25 })) as { result?: TgUpdate[] };
+        if (!running) return;
         for (const u of res.result ?? []) {
           offset = Math.max(offset, u.update_id + 1);
           await handleUpdate(u);
         }
       } catch {
+        if (!running) return;
         await new Promise((r) => setTimeout(r, 3000));
       }
     }
@@ -192,6 +194,12 @@ export function ensureTelegramGateway(): void {
   if (!running && token()) startTelegramGateway();
 }
 
-setInterval(() => {
+export function stopTelegramGateway(): void {
+  running = false;
+  clearInterval(telegramPollCheck);
+}
+
+const telegramPollCheck = setInterval(() => {
   if (!running && token()) startTelegramGateway();
-}, 15_000).unref?.();
+}, 15_000);
+telegramPollCheck.unref?.();

@@ -88,6 +88,12 @@ platformRouter.put("/settings/credentials", async (c) => {
   if (key === "TELEGRAM_BOT_TOKEN") {
     const { ensureTelegramGateway } = await import("../telegram.js");
     ensureTelegramGateway();
+  } else if (key === "DISCORD_BOT_TOKEN") {
+    const { ensureDiscordGateway } = await import("../channels/discord.js");
+    ensureDiscordGateway();
+  } else if (key === "SLACK_BOT_TOKEN") {
+    const { ensureSlackGateway } = await import("../channels/slack.js");
+    ensureSlackGateway();
   }
   return c.json({ ok: true });
 });
@@ -169,7 +175,12 @@ platformRouter.post("/backup", async (c) => {
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".db")).sort().reverse();
   for (const old of files.slice(10)) fs.unlinkSync(path.join(dir, old));
   const size = fs.statSync(file).size;
-  return c.json({ ok: true, file: path.basename(file), bytes: size }, 201);
+  return c.json({
+    ok: true,
+    file: path.basename(file),
+    bytes: size,
+    note: "SQLite snapshot only. Keep data/.secret (or OPENBOT_SECRET) and run `pnpm backup` for a full restorable archive including workspaces.",
+  }, 201);
 });
 
 // ---------------------------------------------------------------- global search

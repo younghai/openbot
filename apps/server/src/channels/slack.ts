@@ -118,7 +118,7 @@ export function startSlackGateway(): void {
     let channels: { id: string }[] = [];
     let listFetchedAt = 0;
     let next = 0;
-    for (;;) {
+    while (running) {
       try {
         if (!botToken()) { running = false; return; }
         if (Date.now() - listFetchedAt > CHANNEL_LIST_MS) {
@@ -127,7 +127,7 @@ export function startSlackGateway(): void {
           for (const c of list.channels ?? []) if (!lastTs.has(c.id)) lastTs.set(c.id, String(Date.now() / 1000));
           channels = list.channels ?? [];
         }
-        if (channels.length > 0) {
+        if (channels.length > 0 && running) {
           const channel = channels[next++ % channels.length].id;
           const params = new URLSearchParams({ channel, limit: "50", oldest: lastTs.get(channel) ?? "" });
           const res = await fetch(`https://slack.com/api/conversations.history?${params}`, {
@@ -148,12 +148,24 @@ export function startSlackGateway(): void {
             }
           }
         }
+        if (!running) return;
         await new Promise((r) => setTimeout(r, POLL_MS));
       } catch {
+        if (!running) return;
         await new Promise((r) => setTimeout(r, 5000));
       }
     }
   })();
 }
 
-setInterval(() => { if (!running && botToken()) startSlackGateway(); }, 15_000).unref?.();
+export function ensureSlackGateway(): void {
+  if (!running && botToken()) startSlackGateway();
+}
+
+export function stopSlackGateway(): void {
+  running = false;
+  clearInterval(slackPollCheck);
+}
+
+const slackPollCheck = setInterval(() => { if (!running && botToken()) startSlackGateway(); }, 15_000);
+slackPollCheck.unref?.();

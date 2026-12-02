@@ -1,22 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
-import { ensureDirs, PORT, SKILLS_DIR, VERSION, MEDIA_DIR } from "./config.js";
+import { ALLOW_UNAUTHENTICATED_PUBLIC, assertSafeBinding, ensureDirs, HOST, MEDIA_DIR, PORT, resolveWebDist, SKILLS_DIR, VERSION } from "./config.js";
 import { requireAuth, wsTokenOk, AUTH_ENABLED } from "./auth.js";
 import { api } from "./routes.js";
-import { handleUpgrade } from "./ws.js";
+import { closeWsServer, handleUpgrade } from "./ws.js";
 import { originAllowed } from "./origin.js";
 import { wireDelegation } from "./agent/loop.js";
-import { startRoutineScheduler } from "./routines.js";
+import { startRoutineScheduler, stopRoutineScheduler } from "./routines.js";
 import { kickQueue } from "./queue.js";
 import { db } from "./db.js";
 import { expirePendingOnBoot } from "./approvals.js";
-import { startTelegramGateway } from "./telegram.js";
-import { startDiscordGateway } from "./channels/discord.js";
-import { startSlackGateway } from "./channels/slack.js";
+import { startTelegramGateway, stopTelegramGateway } from "./telegram.js";
+import { startDiscordGateway, stopDiscordGateway } from "./channels/discord.js";
+import { startSlackGateway, stopSlackGateway } from "./channels/slack.js";
+import { closeAllPythonSessions } from "./tools/python.js";
+import { closeAllBrowsers } from "./tools/browser.js";
 
+assertSafeBinding(HOST, AUTH_ENABLED, ALLOW_UNAUTHENTICATED_PUBLIC);
 ensureDirs();
 seedExampleSkill();
 seedDesktopSkill();
@@ -33,7 +35,8 @@ startRoutineScheduler();
 db.prepare("UPDATE queue_jobs SET status='error', result='interrupted by server restart', finished_at=? WHERE status='running'").run(Date.now());
 void kickQueue();
 pruneState();
-setInterval(pruneState, 24 * 60 * 60 * 1000).unref();
+const pruneTimer = setInterval(pruneState, 24 * 60 * 60 * 1000);
+pruneTimer.unref();
 function pruneState(): void {
   const days = Number(process.env.STATE_RETENTION_DAYS ?? 30);
   const cutoff = Date.now() - days * 86_400_000;
@@ -52,6 +55,13 @@ function pruneState(): void {
 }
 
 const app = new Hono();
+app.use("*", async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header("Permissions-Policy", "camera=(), geolocation=()");
+});
 // Before anything else: a page on another site must not be able to talk to this server at all
 // (see origin.ts). Requests that carry no Origin — curl, scripts — are not touched.
 app.use("/api/*", async (c, next) => {
@@ -69,10 +79,10 @@ app.onError((err, c) => {
 app.get("/ws-info", (c) => c.json({ ws: "/ws" }));
 
 // production: serve the built web client
-const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+const webDist = resolveWebDist(import.meta.url);
 if (fs.existsSync(webDist)) {
   const { serveStatic } = await import("@hono/node-server/serve-static");
-  app.use("/*", serveStatic({ root: path.relative(process.cwd(), webDist) }));
+  app.use("/*", serveStatic({ root: path.relative(process.cwd(), webDist) || "." }));
   app.get("*", (c) => {
     const index = path.join(webDist, "index.html");
     return c.html(fs.readFileSync(index, "utf8"));
@@ -80,9 +90,9 @@ if (fs.existsSync(webDist)) {
 }
 
 const server = serve(
-  { fetch: app.fetch, port: PORT, hostname: process.env.OPENBOT_HOST ?? "127.0.0.1" },
+  { fetch: app.fetch, port: PORT, hostname: HOST },
   (info) => {
-    console.log(`[openbot] v${VERSION} listening on http://localhost:${info.port} (ws: /ws)${AUTH_ENABLED ? " [auth: token required]" : ""}`);
+    console.log(`[openbot] v${VERSION} listening on http://${HOST}:${info.port} (ws: /ws)${AUTH_ENABLED ? " [auth: token required]" : ""}`);
   if (!fs.existsSync(webDist)) {
     console.log(`[openbot] web client not built yet (${webDist}); run 'pnpm dev:web' for the dev server`);
   }
@@ -97,6 +107,35 @@ if (process.env.OPENBOT_EXIT_WITH_PARENT === "1") {
 }
 
 server.on("upgrade", handleUpgrade);
+
+let shuttingDown = false;
+async function gracefulShutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[openbot] received ${signal}, shutting down cleanly...`);
+  const forceExit = setTimeout(() => process.exit(1), 5000);
+  forceExit.unref();
+  try {
+    clearInterval(pruneTimer);
+    stopRoutineScheduler();
+    stopTelegramGateway();
+    stopDiscordGateway();
+    stopSlackGateway();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closeWsServer();
+    closeAllPythonSessions();
+    await closeAllBrowsers();
+    try {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      db.close();
+    } catch { /* already closed */ }
+  } finally {
+    process.exit(0);
+  }
+}
+
+process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
 
 function seedExampleSkill(): void {
   const dir = path.join(SKILLS_DIR, "web-research");

@@ -92,6 +92,21 @@ wss.on("connection", (ws: WebSocket) => {
   });
 });
 
+/** Close all live WebSocket connections and stop frame pumping on server shutdown. */
+export async function closeWsServer(): Promise<void> {
+  if (framePump) {
+    clearInterval(framePump);
+    framePump = null;
+  }
+  frameWatchers.clear();
+  for (const client of wss.clients) {
+    try { client.close(1001, "server shutting down"); } catch { /* ignore */ }
+  }
+  await new Promise<void>((resolve) => {
+    wss.close(() => resolve());
+  });
+}
+
 // ---------------------------------------------------------------- 라이브 프레임 펌프
 
 interface FrameWatcher {

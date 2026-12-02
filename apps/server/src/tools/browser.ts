@@ -294,3 +294,10 @@ export async function frameJpeg(computerId: string, botId: string): Promise<Buff
     return null;
   }
 }
+
+/** Close all live Playwright browser sessions during server shutdown. */
+export async function closeAllBrowsers(): Promise<void> {
+  const entries = [...sessions.entries()];
+  sessions.clear();
+  await Promise.allSettled(entries.map(([, s]) => s.browser.close()));
+}

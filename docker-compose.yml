@@ -1,32 +1,33 @@
-version: "3.9"
-
 services:
   openbot:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_PLAYWRIGHT: ${INSTALL_PLAYWRIGHT:-0}
     container_name: openbot
     restart: unless-stopped
     ports:
-      - "${OPENBOT_PORT:-8940}:8940"
+      - "${OPENBOT_BIND_IP:-127.0.0.1}:${OPENBOT_PORT:-8940}:8940"
     volumes:
       - openbot-data:/data
     environment:
       - OPENBOT_HOST=0.0.0.0
       - OPENBOT_PORT=8940
       - OPENBOT_DATA_DIR=/data
-      # Access token (REQUIRED for VPS exposure — protects /api and WS)
-      - OPENBOT_AUTH_TOKEN=${OPENBOT_AUTH_TOKEN:-}
-      # Telegram: set to enable the remote channel
-      # - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
-      # - TELEGRAM_ALLOWED_USERS=${TELEGRAM_ALLOWED_USERS}
-      # Discord: set to enable
-      # - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN}
-      # Slack: set to enable
-      # - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN}
-      # - SLACK_APP_TOKEN=${SLACK_APP_TOKEN}
+      - OPENBOT_WEB_DIST=/app/web-dist
+      # Required for non-loopback binds (refuses to start without it)
+      - OPENBOT_AUTH_TOKEN=${OPENBOT_AUTH_TOKEN:?Set OPENBOT_AUTH_TOKEN in .env before starting}
+      # Optional: pin encryption key via env instead of /data/.secret
+      - OPENBOT_SECRET=${OPENBOT_SECRET:-}
+      - OPENBOT_TRUST_PROXY=${OPENBOT_TRUST_PROXY:-0}
+      - OPENBOT_ALLOWED_ORIGINS=${OPENBOT_ALLOWED_ORIGINS:-}
+    # Channel tokens (TELEGRAM_BOT_TOKEN, DISCORD_BOT_TOKEN, SLACK_BOT_TOKEN, SMTP_*)
+    # are stored encrypted in SQLite via the Settings UI or PUT /api/settings/credentials.
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8940/api/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8940/api/health"]
       interval: 30s
       timeout: 5s
+      start_period: 10s
       retries: 3
 
 volumes:

@@ -188,7 +188,7 @@ filesRouter.get("/channel-status", async (c) => {
   return c.json({
     telegram: Boolean(credentialFor("TELEGRAM_BOT_TOKEN")),
     discord: Boolean(credentialFor("DISCORD_BOT_TOKEN")),
-    slack: Boolean(credentialFor("SLACK_BOT_TOKEN") && credentialFor("SLACK_APP_TOKEN")),
+    slack: Boolean(credentialFor("SLACK_BOT_TOKEN")),
     email: Boolean(credentialFor("SMTP_HOST") && credentialFor("SMTP_USER")),
     phone: Boolean(credentialFor("TWILIO_ACCOUNT_SID")),
     payment: Boolean(credentialFor("STRIPE_SECRET_KEY")),

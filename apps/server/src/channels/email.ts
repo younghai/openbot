@@ -9,66 +9,205 @@ import tls from "node:tls";
 import { credentialFor } from "../voice.js";
 import { registerTool, ToolDenial } from "../tools/gateway.js";
 
-function smtpConfig(): { host: string; port: number; user: string; pass: string } | null {
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  user: string;
+  pass: string;
+  implicitTls?: boolean;
+  rejectUnauthorized?: boolean;
+}
+
+function smtpConfig(): SmtpConfig | null {
   const host = credentialFor("SMTP_HOST");
   const port = Number(credentialFor("SMTP_PORT") ?? 587);
   const user = credentialFor("SMTP_USER");
   const pass = credentialFor("SMTP_PASS");
   if (!host || !user || !pass) return null;
-  return { host, port, user, pass };
+  return { host, port, user, pass, rejectUnauthorized: true };
+}
+
+function createLineReader(socket: net.Socket | tls.TLSSocket) {
+  let buf = "";
+  const lines: string[] = [];
+  let waiter: { resolve: (line: string) => void; reject: (err: Error) => void } | null = null;
+  let closedErr: Error | null = null;
+
+  const onData = (chunk: Buffer) => {
+    buf += chunk.toString("utf8");
+    for (;;) {
+      const idx = buf.indexOf("\r\n");
+      if (idx === -1) break;
+      const line = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      if (waiter) {
+        const w = waiter;
+        waiter = null;
+        w.resolve(line);
+      } else {
+        lines.push(line);
+      }
+    }
+  };
+  const onError = (err: Error) => {
+    closedErr = err;
+    if (waiter) {
+      const w = waiter;
+      waiter = null;
+      w.reject(err);
+    }
+  };
+  const onClose = () => onError(new Error("SMTP connection closed unexpectedly"));
+  socket.on("data", onData);
+  socket.on("error", onError);
+  socket.on("close", onClose);
+
+  async function nextLine(): Promise<string> {
+    if (lines.length > 0) return lines.shift()!;
+    if (closedErr) throw closedErr;
+    return new Promise((resolve, reject) => {
+      waiter = { resolve, reject };
+    });
+  }
+
+  async function readResponse(): Promise<{ code: number; text: string }> {
+    const collected: string[] = [];
+    for (;;) {
+      const line = await nextLine();
+      collected.push(line);
+      // Multi-line SMTP response uses "XYZ-...", final line uses "XYZ ..." or "XYZ"
+      if (/^\d{3}(?: |$)/.test(line)) {
+        return { code: parseInt(line.slice(0, 3), 10), text: collected.join("\n") };
+      }
+    }
+  }
+
+  function detach(): void {
+    socket.off("data", onData);
+    socket.off("error", onError);
+    socket.off("close", onClose);
+  }
+
+  return { readResponse, detach };
+}
+
+function sanitizeHeader(v: string): string {
+  return v.replace(/[\r\n]+/g, " ").trim();
+}
+
+function dotStuff(body: string): string {
+  return body.replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
+}
+
+export async function smtpSendWithConfig(
+  cfg: SmtpConfig,
+  to: string,
+  subject: string,
+  body: string
+): Promise<{ ok: boolean; error?: string }> {
+  const rejectUnauthorized = cfg.rejectUnauthorized ?? true;
+  let socket: net.Socket | tls.TLSSocket | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("SMTP timeout")), 15_000);
+    });
+
+    const run = async (): Promise<{ ok: boolean; error?: string }> => {
+      const servername = net.isIP(cfg.host) ? undefined : cfg.host;
+      const implicitTls = cfg.implicitTls ?? cfg.port === 465;
+      socket = implicitTls
+        ? tls.connect({ host: cfg.host, port: cfg.port, servername, rejectUnauthorized })
+        : net.createConnection({ host: cfg.host, port: cfg.port });
+
+      let reader = createLineReader(socket);
+      const send = (cmd: string) => {
+        socket!.write(`${cmd}\r\n`);
+      };
+      const expectCode = async (allowed: number[], step: string) => {
+        const res = await reader.readResponse();
+        if (!allowed.includes(res.code)) {
+          throw new Error(`SMTP ${step} failed (${res.code}): ${res.text}`);
+        }
+        return res;
+      };
+
+      await expectCode([220], "greeting");
+      send("EHLO openbot");
+      const ehlo = await expectCode([250], "EHLO");
+
+      if (!implicitTls) {
+        if (!/STARTTLS/i.test(ehlo.text)) {
+          throw new Error("SMTP server does not advertise STARTTLS (refusing plaintext authentication)");
+        }
+        send("STARTTLS");
+        await expectCode([220], "STARTTLS");
+        reader.detach();
+        const plain = socket;
+        const upgraded = await new Promise<tls.TLSSocket>((resolve, reject) => {
+          const tlsSock = tls.connect(
+            { socket: plain, servername, rejectUnauthorized },
+            () => resolve(tlsSock)
+          );
+          tlsSock.once("error", reject);
+        });
+        socket = upgraded;
+        reader = createLineReader(socket);
+        send("EHLO openbot");
+        await expectCode([250], "EHLO after STARTTLS");
+      }
+
+      send("AUTH LOGIN");
+      await expectCode([334], "AUTH LOGIN");
+      send(Buffer.from(cfg.user, "utf8").toString("base64"));
+      await expectCode([334], "AUTH username");
+      send(Buffer.from(cfg.pass, "utf8").toString("base64"));
+      await expectCode([235], "AUTH password");
+
+      send(`MAIL FROM:<${sanitizeHeader(cfg.user)}>`);
+      await expectCode([250], "MAIL FROM");
+      send(`RCPT TO:<${sanitizeHeader(to)}>`);
+      await expectCode([250, 251], "RCPT TO");
+      send("DATA");
+      await expectCode([354], "DATA");
+
+      const msg = [
+        `From: ${sanitizeHeader(cfg.user)}`,
+        `To: ${sanitizeHeader(to)}`,
+        `Subject: ${sanitizeHeader(subject)}`,
+        "MIME-Version: 1.0",
+        "Content-Type: text/plain; charset=utf-8",
+        "",
+        dotStuff(body),
+        ".",
+      ].join("\r\n");
+      send(msg);
+      await expectCode([250], "DATA end");
+      send("QUIT");
+      await reader.readResponse().catch(() => undefined);
+      return { ok: true };
+    };
+
+    return await Promise.race([run(), deadline]);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (socket) {
+      try { (socket as net.Socket).destroy(); } catch { /* ignore */ }
+    }
+  }
 }
 
 async function smtpSend(to: string, subject: string, body: string): Promise<{ ok: boolean; error?: string }> {
   const cfg = smtpConfig();
   if (!cfg) return { ok: false, error: "SMTP 미설정 — SMTP_HOST/PORT/USER/PASS 자격증명을 저장하세요" };
-  // raw SMTP over TLS (simplified — no external dependency)
-  return new Promise((resolve) => {
-    const socket = net.createConnection(cfg.port, cfg.host);
-    let step = 0;
-    let buffer = "";
-    const send = (cmd: string) => socket.write(cmd + "\r\n");
-    socket.on("data", (chunk) => {
-      buffer += chunk.toString();
-      if (!buffer.includes("\r\n")) return;
-      const code = parseInt(buffer.slice(0, 3), 10);
-      buffer = "";
-      switch (step) {
-        case 0: send(`EHLO openbot`); step = 1; break;
-        case 1:
-          if (cfg.port === 465) { send(`AUTH LOGIN ${Buffer.from(cfg.user).toString("base64")}`); step = 2; }
-          else { send("STARTTLS"); step = 9; }
-          break;
-        case 9:
-          // upgrade to TLS
-          socket.destroy();
-          const tlsSocket = tls.connect({ host: cfg.host, port: cfg.port, rejectUnauthorized: false }, () => {
-            tlsSocket.write(`EHLO openbot\r\n`);
-          });
-          // For simplicity, resolve with a "not implemented" for STARTTLS
-          resolve({ ok: false, error: "STARTTLS not yet implemented — use port 465 (implicit TLS) or set up a relay" });
-          return;
-        case 2: send(Buffer.from(cfg.pass).toString("base64")); step = 3; break;
-        case 3: send(`MAIL FROM:<${cfg.user}>`); step = 4; break;
-        case 4: send(`RCPT TO:<${to}>`); step = 5; break;
-        case 5:
-          send("DATA");
-          step = 6;
-          break;
-        case 6:
-          send(`From: ${cfg.user}\r\nTo: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}\r\n.`);
-          step = 7;
-          break;
-        case 7: send("QUIT"); resolve({ ok: true }); socket.destroy(); break;
-      }
-    });
-    socket.on("error", (err) => resolve({ ok: false, error: String(err.message) }));
-    socket.setTimeout(15000, () => { resolve({ ok: false, error: "SMTP timeout" }); socket.destroy(); });
-  });
+  return smtpSendWithConfig(cfg, to, subject, body);
 }
 
 registerTool({
   name: "email.send",
-  description: "Send an email via the configured SMTP server. Requires SMTP_HOST/PORT/USER/PASS credentials.",
+  description: "Send an email via the configured SMTP server (supports port 465 implicit TLS and port 587 STARTTLS). Requires SMTP_HOST/PORT/USER/PASS credentials.",
   parameters: {
     type: "object",
     properties: {
@@ -81,8 +220,7 @@ registerTool({
   async execute(_ctx, args) {
     const to = String(args.to ?? "").trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) throw new ToolDenial(`invalid email: ${to}`);
-    const r = await smtpSend(to, String(args.subject ?? ""), String(args.body ?? ""));
-    return r;
+    return smtpSend(to, String(args.subject ?? ""), String(args.body ?? ""));
   },
 });
 

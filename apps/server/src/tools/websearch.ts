@@ -13,12 +13,13 @@
  *
  * No DB import — the unit tests call these against a local HTTP server.
  */
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileP = promisify(execFile);
 
-interface SearchHit {
+export interface SearchHit {
   title: string;
   url: string;
   snippet: string;
@@ -32,14 +33,22 @@ interface Page {
 }
 
 export type SearchOutcome =
-  | { query: string; source: "duckduckgo" | "wikipedia" | "google-news"; results: SearchHit[]; note?: string }
+  | { query: string; source: "parallel" | "duckduckgo" | "wikipedia" | "google-news"; results: SearchHit[]; note?: string }
   | { query: string; results: []; note: string; blocked?: true };
+
+export interface ParallelSearchConfig {
+  url: string;
+  apiKey?: string;
+}
 
 export interface SearchBases {
   duckduckgo: string;
   wikipedia(lang: string): string;
   news(lang: "ko" | "en"): string;
+  parallel?: ParallelSearchConfig;
 }
+
+const DEFAULT_PARALLEL_URL = "https://search.parallel.ai/mcp";
 
 const DEFAULT_BASES: SearchBases = {
   duckduckgo: "https://html.duckduckgo.com/html/",
@@ -245,7 +254,158 @@ async function newsResults(query: string, lang: "ko" | "en", base: string): Prom
   return hits;
 }
 
+function safeResultUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const u = new URL(raw);
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+async function parseMcpResponse(res: Response): Promise<Record<string, unknown>> {
+  const ct = res.headers.get("content-type") ?? "";
+  const text = await res.text();
+  if (ct.includes("text/event-stream")) {
+    const messages = text
+      .split(/\r?\n\r?\n/)
+      .map((block) => block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n"))
+      .filter(Boolean);
+    for (let i = messages.length - 1; i >= 0; i--) {
+      try {
+        return JSON.parse(messages[i]) as Record<string, unknown>;
+      } catch { /* try prior event */ }
+    }
+    throw new Error("Parallel MCP returned an empty SSE stream");
+  }
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+/** Parse Parallel Search MCP `web_search` tool result into validated SearchHits plus any warnings. */
+export function parseParallelResult(rawResult: unknown): { results: SearchHit[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const env = rawResult as {
+    isError?: boolean;
+    structuredContent?: unknown;
+    content?: { type?: string; text?: string }[];
+  };
+  if (env?.isError) throw new Error("Parallel search returned an error result");
+  let data = env?.structuredContent;
+  if (!data) {
+    const text = env?.content?.find((c) => c.type === "text")?.text ?? "";
+    data = JSON.parse(text);
+  }
+  const payload = data as { results?: unknown[]; errors?: unknown[]; warnings?: unknown[] | null };
+  if (!Array.isArray(payload?.results)) throw new Error("Parallel search response missing results array");
+  if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+    warnings.push(`Parallel reported ${payload.errors.length} extraction error(s)`);
+  }
+  if (Array.isArray(payload.warnings) && payload.warnings.length > 0) {
+    warnings.push("Parallel reported partial coverage warnings");
+  }
+  const seen = new Set<string>();
+  const hits: SearchHit[] = [];
+  let skipped = 0;
+  for (const item of payload.results) {
+    const r = item as { url?: unknown; title?: unknown; excerpts?: unknown };
+    const url = safeResultUrl(r?.url);
+    const excerpts = Array.isArray(r?.excerpts) ? r.excerpts.filter((e): e is string => typeof e === "string" && e.trim().length > 0) : [];
+    if (!url || excerpts.length === 0) {
+      skipped++;
+      continue;
+    }
+    if (seen.has(url)) continue;
+    seen.add(url);
+    hits.push({
+      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : url,
+      url,
+      snippet: excerpts.join(" ").replace(/\s+/g, " ").trim().slice(0, 400),
+    });
+    if (hits.length >= 5) break;
+  }
+  if (skipped > 0) warnings.push(`skipped ${skipped} malformed or empty source(s)`);
+  return { results: hits, warnings };
+}
+
+/** Streamable HTTP MCP client for Parallel Search (https://search.parallel.ai/mcp). Keyless light tier or PARALLEL_API_KEY. */
+export async function parallelSearch(
+  query: string,
+  cfg: ParallelSearchConfig
+): Promise<{ results: SearchHit[]; warnings: string[] }> {
+  const baseHeaders: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    "user-agent": "OpenBot/0.1.0",
+  };
+  if (cfg.apiKey) baseHeaders.authorization = `Bearer ${cfg.apiKey}`;
+
+  const initRes = await fetch(cfg.url, {
+    method: "POST",
+    headers: baseHeaders,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "openbot", version: "0.1.0" } },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!initRes.ok) throw new Error(`Parallel MCP initialize HTTP ${initRes.status}`);
+  const mcpSessionId = initRes.headers.get("mcp-session-id");
+  await initRes.text().catch(() => undefined);
+
+  const callHeaders = mcpSessionId ? { ...baseHeaders, "mcp-session-id": mcpSessionId } : baseHeaders;
+  const callRes = await fetch(cfg.url, {
+    method: "POST",
+    headers: callHeaders,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "web_search",
+        arguments: {
+          objective: query,
+          search_queries: [query],
+          session_id: crypto.randomUUID(),
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!callRes.ok) throw new Error(`Parallel MCP web_search HTTP ${callRes.status}`);
+  const rpc = await parseMcpResponse(callRes);
+  if (rpc.error) throw new Error(`Parallel MCP error: ${JSON.stringify(rpc.error)}`);
+  return parseParallelResult(rpc.result);
+}
+
 export async function webSearch(query: string, bases: SearchBases = DEFAULT_BASES): Promise<SearchOutcome> {
+  const parallelCfg: ParallelSearchConfig | undefined =
+    bases.parallel ??
+    (process.env.OPENBOT_SEARCH_PROVIDER === "parallel" || Boolean(process.env.PARALLEL_API_KEY)
+      ? { url: process.env.OPENBOT_PARALLEL_MCP_URL || DEFAULT_PARALLEL_URL, apiKey: process.env.PARALLEL_API_KEY || undefined }
+      : undefined);
+
+  let parallelNote = "";
+  if (parallelCfg) {
+    try {
+      const { results, warnings } = await parallelSearch(query, parallelCfg);
+      if (results.length > 0) {
+        return {
+          query,
+          source: "parallel",
+          results,
+          note: warnings.length > 0 ? warnings.join("; ") : undefined,
+        };
+      }
+      parallelNote = "Parallel Search 결과가 없어 기본 검색으로 넘어갑니다. ";
+    } catch (err) {
+      parallelNote = `Parallel Search 실패(${err instanceof Error ? err.message : String(err)})로 기본 검색으로 넘어갑니다. `;
+    }
+  }
+
   // No answer at all is no result either. A connection to DuckDuckGo that fails outright used to
   // end the search with an error (measured against the real engine: curl timed out), so the sources
   // that do answer were never asked.
@@ -258,15 +418,15 @@ export async function webSearch(query: string, bases: SearchBases = DEFAULT_BASE
     unreachable = true;
   }
   const results = ddgResults(html);
-  if (results.length) return { query, source: "duckduckgo", results };
+  if (results.length) return { query, source: "duckduckgo", results, note: parallelNote ? parallelNote.trim() : undefined };
 
   let note: string;
   if (unreachable) {
-    note = "DuckDuckGo에 연결하지 못했습니다. 검색어를 바꿔 다시 호출해도 결과가 같으니 하지 마세요.";
+    note = `${parallelNote}DuckDuckGo에 연결하지 못했습니다. 검색어를 바꿔 다시 호출해도 결과가 같으니 하지 마세요.`;
   } else if (blocked) {
-    note = "DuckDuckGo가 이 서버의 검색 요청을 일시적으로 차단했습니다(사람 확인 요구). 검색어를 바꿔 다시 호출해도 결과가 같으니 하지 마세요.";
+    note = `${parallelNote}DuckDuckGo가 이 서버의 검색 요청을 일시적으로 차단했습니다(사람 확인 요구). 검색어를 바꿔 다시 호출해도 결과가 같으니 하지 마세요.`;
   } else {
-    note = "DuckDuckGo 검색 결과가 없습니다.";
+    note = `${parallelNote}DuckDuckGo 검색 결과가 없습니다.`;
   }
   const refused = blocked || unreachable;
   const lang = langOf(query);

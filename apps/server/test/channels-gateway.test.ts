@@ -234,7 +234,7 @@ describe("the Slack gateway", () => {
   const posts = () => named("POST", "/api/chat.postMessage").map((c) => ({ channel: c.body?.channel, text: c.body?.text, blocks: c.body?.blocks }));
   /** A Slack ts is seconds since the epoch with microseconds after the point. */
   const ts = (soon: number) => (Date.now() / 1000 + soon).toFixed(6);
-  const START = { ts: ts(1), text: "/start", user: "U1" };
+  const startMsg = () => ({ ts: ts(1), text: "/start", user: "U1" });
 
   beforeEach(() => { script = {}; });
 
@@ -254,7 +254,7 @@ describe("the Slack gateway", () => {
 
   it("binds on /start, then brings the channel's messages to that bot — each once", async () => {
     const said = { ts: ts(5), text: "안녕, 봇아", user: "U1" };
-    script = { C1: [[START], [said], [said], [{ ts: ts(10), text: "봇이 쓴 글", user: "U2", bot_id: "B1" }], []] };
+    script = { C1: [[startMsg()], [said], [said], [{ ts: ts(10), text: "봇이 쓴 글", user: "U2", bot_id: "B1" }], []] };
     const g = await start();                                   // round 1: C1 → /start
     expect(posts()).toEqual([{ channel: "C1", text: "연결됨: 첫 봇. 메시지를 보내면 이 봇이 답합니다.", blocks: undefined }]);
     await vi.advanceTimersByTimeAsync(3000);                   // round 2: C2
@@ -272,7 +272,7 @@ describe("the Slack gateway", () => {
   });
 
   it("asks for an approval where it can be given: over polling, a button goes nowhere", async () => {
-    script = { C1: [[START]] };
+    script = { C1: [[startMsg()]] };
     const g = await start();
     askApproval(g);
     await settle();

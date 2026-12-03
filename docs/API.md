@@ -108,7 +108,7 @@ OpenAI 호환 provider는 SSE 스트리밍으로 응답하며(비스트리밍 �
 
 - 신규 도구: `desktop.list_apps {}` · `desktop.snapshot {app, windowId?, root?, skeleton?, waitFor?}` · `desktop.act {action, ref|combo|app, text?, waitFor?}` — agent-desktop(accessibility tree) 래핑. 정책: 관찰 allow / 조작 ask.
 - 에러 계약: 도구 실패 메시지에 `[CODE · 재시도 안전/위험 — 제안]` 힌트(retryHint). STALE_REF/AMBIGUOUS_TARGET은 재스냅샷 안내 포함.
-- 부팅 시 고아 running 잡 → `error(interrupted by server restart)` 복구.
+- 부팅 시 고아 running 잡 → `interrupted`로 표시하고 사람이 리뷰한 뒤 재시도하거나 무시한다(`GET /api/queue/interrupted`, 2026-12-03 참고).
 
 ## Security hardening (2026-11-04, deepseek-bot patterns)
 
@@ -177,3 +177,33 @@ qwen2.5:14b(Ollama)를 일회용 인스턴스에 올려 위 경로들을 직접 
 **데스크톱 셸**
 
 - 셸이 서버를 띄울 때 `OPENBOT_EXIT_WITH_PARENT=1`을 주고 서버의 stdin으로 파이프를 하나 붙잡는다. 그 환경 변수가 있으면 서버는 stdin이 닫히는 즉시 종료한다 — 셸이 죽으면(강제 종료 포함) 서버도 약 1초 뒤 끝난다. 변수가 없으면(평소 기동) 아무 일도 없다.
+
+## Deployment hardening (2026-12-03)
+
+**중단된 작업**
+
+- 서버가 죽거나 재시작할 때 돌고 있던 잡은 `error`가 아니라 `interrupted`가 된다. 대화 화면은 그 잡의 카드를 보여 주고, 사람이 이미 수행된 작업을 확인한 뒤 결정한다.
+- `GET /api/queue/interrupted` → `[{ job, actions }]` (최근 20개). `actions`는 그 잡 이후의 감사 로그 최대 25줄이라, 무엇이 이미 실행됐는지가 거기 있다.
+- `POST /api/queue/:id/retry` → `202 { ok, retriedFrom, job }`. 같은 프롬프트로 새 잡을 넣고 원래 잡은 `retried`가 된다. 봇이나 대화가 이미 지워졌으면 `409`.
+- `POST /api/queue/:id/dismiss` → `{ ok }`. 다시 돌리지 않고 `cancelled`로 끝낸다.
+- 봇을 지우면 그 봇의 `pending`·`running`·`interrupted` 잡도 지워진다. 봇이 없는 `pending` 잡은 큐에 남지 않고 `error`로 끝난다.
+
+**파일 저장 충돌**
+
+- `PUT /api/files/content`에 `expectedMtimeMs`를 보내면, 그 사이에 파일이 바뀌었을 때 저장하지 않고 `409 { ok: false, conflict: true, currentMtimeMs }`를 돌려준다. `force: true`면 덮어쓴다. 파일 화면은 열 때 받은 `mtimeMs`를 보내므로, 봇이 방금 쓴 파일을 사람의 오래된 초안이 덮어쓰지 않는다.
+
+**접근 토큰 파일**
+
+- `OPENBOT_AUTH_TOKEN_FILE`이 가리키는 파일에서 토큰을 읽는다. `OPENBOT_AUTH_TOKEN`이 있으면 그쪽이 먼저다. `docker-compose.yml`은 `/data/.auth-token`을 쓴다.
+
+**읽기 격리**
+
+- 봇이 실행하는 터미널 명령과 파이썬 세션은 Linux Landlock, macOS Seatbelt으로 가둔다. `GET /api/computer-providers`의 `local.detail`에 `read-confined: Landlock ABI <n>` 또는 `read-confined: sandbox-exec denylist at <path>`로 적힌다. 아무것도 적혀 있지 않으면 그 호스트에는 격리가 없다.
+
+**루틴의 시간대**
+
+- `GET /api/bootstrap`에 `timezone`(서버가 쓰는 IANA 이름)이 있다. 루틴 화면이 이 값을 보여 준다. `GET /api/health`의 `version`은 이미지 빌드 때 주입된 `OPENBOT_VERSION`이다.
+
+**Parallel Search MCP**
+
+- `OPENBOT_SEARCH_PROVIDER=parallel`이거나 `PARALLEL_API_KEY`가 있으면 `search.web`이 먼저 `https://search.parallel.ai/mcp`에 묻는다. 키 없이도 가벼운 계층으로 쓸 수 있다. 그 경우 검색어는 Parallel로 전송되며 결과의 `source`는 `parallel`이다. Parallel이 비었거나 실패하면 DuckDuckGo·Google 뉴스·Wikipedia 순서로 대체한다.

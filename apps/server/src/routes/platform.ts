@@ -180,7 +180,7 @@ platformRouter.post("/backup", async (c) => {
     ok: true,
     file: path.basename(file),
     bytes: size,
-    note: "SQLite snapshot only. Keep data/.secret (or OPENBOT_SECRET) and run `pnpm backup` for a full restorable archive including workspaces.",
+    note: "SQLite snapshot only. `docker compose run --rm backup` (or `pnpm backup`) makes a full restorable archive: the database, the key, workspaces, skills, memory, media and knowledge sources.",
   }, 201);
 });
 

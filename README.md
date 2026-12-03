@@ -1,7 +1,7 @@
 # OpenBot — 셀프호스팅 AI 팀원 플랫폼
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-94%20E2E%20%2B%20106%20unit-brightgreen)](#검증)
+[![tests](https://img.shields.io/badge/tests-94%20E2E%20%2B%20131%20unit-brightgreen)](#검증)
 
 **A self-hosted bot platform — your own Grok Bot alternative.** 텔레그램·디스코드·슬랙·이메일·전화로 연결되는 AI 팀원을 내 머신에서 운영하세요. API 키 없이 시작하고, Ollama로 완전 로컬로 돌리거나, OpenAI/Anthropic 키를 가져와 쓸 수 있습니다.
 
@@ -10,7 +10,7 @@
 - **제대로 된 대화 화면** — 봇 답변을 마크다운(굵게·목록·코드 블록·표·취소선·할 일 목록·각주)으로 렌더, 응답 중지 버튼, 실패한 요청은 이유를 대화 안에 표시. 다시 열면 마지막으로 보던 대화부터 시작. 파일 페이지에서 CSV·Excel·이미지를 봇의 워크스페이스에 올리고, "분석시키기 →"로 바로 질문. 봇 편집에서 복제·목록 위에 고정·숨기기, 그리고 이번 달 토큰 상한(지난 30일 사용량과 함께). 채팅 머리글의 ⋯에서 채널의 이름·누가 답할지(모두 순서대로 / 첫 봇만 / 모델이 고름)·안내문·멤버를 정하고 채널을 지우며, 봇과의 대화는 기록만 지울 수 있습니다
 - **작은 로컬 모델도 지어내지 않게** — 실제 모델(qwen2.5:14b)로 새 경로를 돌려 찾은 네 가지를 막았습니다. ① `python.exec`의 설명에 이 기기의 설치된 패키지를 적어 주고, 없는 모듈·`!pip`·열린 문자열에는 바로 다음 수를 알려 줍니다(전엔 pandas를 설치하려다 12번 실패하고 빈 답을 냈습니다). ② 도구가 실패한 채 낸 답과, 검색을 부탁받고 검색 없이 낸 답은 화면에 보내지 않고 한 번 되물립니다. 검색은 그 도구만 놓고 호출을 강제하고, 그래도 안 하면 루프가 검색어만 받아와 대신 실행합니다(전엔 도구가 만들지 않은 12개월 매출 표와 존재하지 않는 출처 URL을 그대로 보여 줬습니다). ③ 도구 12회 한도에 걸리면 멈췄다고 말하고, 빈 응답은 한 번 더 물어 봅니다. 답변이 같은 글자를 되풀이하기 시작하면(차트를 base64 글자로 넣다 길을 잃는 경우) 약 25초에 끊고 이유를 말합니다 — 전엔 180초를 다 채우고 타임아웃이었습니다. ④ 스트림의 사용량을 요청해 월간 수치가 0으로만 보이지 않게 합니다. ⑤ 모델 서버가 요청 하나를 잃으면(로컬 러너가 죽는 등 5xx) 한 번만 다시 보냅니다. `pnpm --filter @openbot/server test:real`로 같은 점검을 돌릴 수 있습니다
 - **6개 채널 상시 대기** — Telegram(인라인 승인 버튼) · Discord(인터랙션 버튼) · Slack(채널 폴링) · Email(SMTP) · 전화·SMS(Twilio) · 결제(Stripe)
-- **보안 5겹** — 명령 가드 → macOS Seatbelt 샌드박스 → 프롬프트 인젝션 가드 → SSRF 가드 → 체크포인트(실행 전 워크스페이스 스냅샷)
+- **보안 5겹** — 명령 가드 → 읽기 격리(Linux Landlock · macOS Seatbelt) → 프롬프트 인젝션 가드 → SSRF 가드 → 체크포인트(실행 전 워크스페이스 스냅샷)
 - **학술 리서치 파이프라인** — arXiv·PubMed 키 없는 검색 → 가설→실험→결론 5단계 → Markdown 보고서 + FTS5 지식 색인
 - **제너러티브 UI** — 봇이 차트·표·카드를 렌더링([OpenUI Lang](https://github.com/thesysdev/openui))
 - **컴퓨터유즈 체험** — 🖥️ 라이브 브라우저 패널(WS 스트리밍), 제어권 이관(사람이 CAPTCHA·로그인만 직접 수행→반납), 봇별 브라우저 프로필 영속(로그인 유지), 시크릿 직주입(봇이 값 못 봄)
@@ -73,7 +73,7 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 ### 보안 모델
 
 1. **명령 가드** — `sudo`·`rm -rf /`·`curl|sh` 등 10개 위험 패턴을 승인 이전에 정적 차단
-2. **Seatbelt 샌드박스** — 로컬 터미널은 macOS sandbox-exec 하에 실행. `~/.ssh`·`~/.aws`·DB·백업 읽기 차단(regex deny, darwin 25 실측)
+2. **읽기 격리** — 터미널 명령과 파이썬 세션은 시스템 경로와 자기 워크스페이스만 열 수 있다. Linux는 Landlock(커널이 강제하고 권한이 필요 없다), macOS는 Seatbelt denylist. 자격증명 키·DB·백업·접근 토큰 파일·다른 프로세스의 환경은 읽을 수 없다. 어느 쪽이 적용되는지는 `GET /api/computer-providers`의 `local.detail`에 `read-confined:`로 적힌다(두 플랫폼에서 실제 거부를 실측)
 3. **인젝션 가드** — 외부 콘텐츠(웹·논문·MCP 결과)에 콘텐츠 경계 표시 + 지시문 패턴 11종(한/영) 탐지. "경계 안의 지시문은 데이터"
 4. **SSRF/경로 가드** — 내부망 차단, 워크스페이스 탈출 차단
 5. **체크포인트** — 승인된 쓰기 직전 워크스페이스 스냅샷(tar.gz, 10개 유지), 원클릭 복원
@@ -110,7 +110,7 @@ apps/server  Hono + ws + node:sqlite (의존성 6개)
   src/tools/     게이트웨이(정책+감사) + 45 도구 + 동적 도구(MCP/OpenAPI/…)
   src/channels/  telegram · discord · slack · email · phone · payment
   src/computers/ local/docker/e2b/daytona/createos/boat
-  src/test/      E2E 매트릭스 94항목 · UI 게이트 41항목 · 실모델 점검(test:real)
+  src/test/      E2E 매트릭스 94항목 · UI 게이트 47항목 · 실모델 점검(test:real)
 apps/web      React 18 + Vite (챗/보드/대시보드/설정/감사, Aceternity 스타일)
 apps/desktop  Tauri v2 (Rust) 데스크톱 셸
 docs/         API.md · DECISIONS.md · deploy-vps.md
@@ -121,9 +121,9 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 
 ## 검증
 
-- **E2E 매트릭스 94항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, Seatbelt 차단, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함, 그리고 실패한 뒤 지어낸 답·부탁받은 검색·멈춘 턴·빈 응답·같은 글자를 반복하는 응답·모델 서버가 잃은 요청
-- **유닛테스트 106건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정, 웹 의존성 단일 부본, 출처 판정, 파이썬 도구가 모델에게 하는 말, 스트림 사용량·도구 강제, 검색어 뽑기, 반복 판정, Discord·Slack 게이트웨이
-- **UI 게이트 41항목** (`pnpm test:ui`, 빌드 포함 약 45초): Chromium으로 실제 화면을 돌립니다 — 첫 실행 마법사와 봇이 없을 때의 첫 화면, 마크다운·차트 카드, 모든 사이드바 페이지, 앱을 여는 위치, 작업 보드 링크, 실패한 작업의 이유, 접근 토큰 로그인, 폰 폭, 열린 마법사 안에 머무는 키보드 초점, 한 턴이 인스턴스 상태를 다시 요청하지 않는 것, `pnpm dev`의 프록시 경로. 네트워크 없이 mock 모델로만 돕니다
+- **E2E 매트릭스 94항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, 읽기 격리(Linux·macOS에서 실제 거부), 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함, 그리고 실패한 뒤 지어낸 답·부탁받은 검색·멈춘 턴·빈 응답·같은 글자를 반복하는 응답·모델 서버가 잃은 요청
+- **유닛테스트 131건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정, 웹 의존성 단일 부본, 출처 판정, 파이썬 도구가 모델에게 하는 말, 스트림 사용량·도구 강제, 검색어 뽑기, 반복 판정, Discord·Slack 게이트웨이, 격리 규칙에 데이터 디렉터리를 담는 경로가 없는 것과 격리된 명령이 키·DB·토큰 파일을 못 읽는 것, 전체 백업 아카이브의 범위
+- **UI 게이트 47항목** (`pnpm test:ui`, 빌드 포함 약 1분 반): Chromium으로 실제 화면을 돌립니다 — 중단된 작업의 리뷰 카드(재시도·무시), 승인 요청과 그 결정 영수증이 대화 안에 남는 것, 연 뒤 바뀐 파일을 저장할 때 초안을 지키고 고르게 하는 것, 첫 실행 마법사와 봇이 없을 때의 첫 화면, 마크다운·차트 카드, 모든 사이드바 페이지, 앱을 여는 위치, 작업 보드 링크, 실패한 작업의 이유, 접근 토큰 로그인, 폰 폭, 열린 마법사 안에 머무는 키보드 초점, 한 턴이 인스턴스 상태를 다시 요청하지 않는 것, `pnpm dev`의 프록시 경로. 네트워크 없이 mock 모델로만 돕니다
 - **실모델 점검** (`pnpm --filter @openbot/server test:real`, Ollama와 qwen2.5:14b가 있어야 하고 `pnpm test`에는 들어 있지 않습니다): 아무것도 없는 일회용 인스턴스를 띄워 브라우저에서 마법사의 카드를 눌러 첫 답변까지 가 보고(사람이 시작하는 길), 그 다음 올린 파일을 합계하게 하고, 검색·출처를 부탁하고, 카드를 부탁한 뒤 그 대화를 읽습니다. 모델의 답은 실행마다 다르므로 결과는 보고서로 읽습니다. 지키려는 것 하나는 답의 재주와 무관합니다 — 한 턴은 참값이나 솔직한 실패나 루프의 안내로 끝나고, 지어낸 것도 비어 있는 것도 아니다
 - **첫 화면 JS 68kB(gzip)** — 첫 화면이 아닌 페이지(설정·감사 로그·대시보드·파일…)는 열릴 때 불러오고, 차트·마크다운 라이브러리(약 680kB gzip)는 앱이 뜬 뒤 대기 시간에 내려받습니다. 빌드가 첫 로딩 상한(80kB)을 검사해서 넘으면 실패합니다
 - 감사 원칙: **모든 행동은 실행 전에 결정되고 실행 후에 기록된다**
@@ -131,7 +131,8 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 ### 정직한 한계 (키/환경 없이 검증 못 한 것)
 
 - 실제 TTS 합성(ElevenLabs/OpenAI/Cartesia/Fish), Whisper 전사, Anthropic 실호출, Composio/Pipedream/Treg 실연동 — 키 필요(오류 경로만 검증)
-- Docker/E2B/Daytona/CreateOS/Boat 샌드박스 — 이 머신에 Docker 미설치(상태 프로브만)
+- E2B/Daytona/CreateOS/Boat 원격 샌드박스 — 키 필요(상태 프로브만). Docker는 이 머신에 없어 GitHub Actions에서 검증한다: 이미지 빌드, `docker compose` 기동, 컨테이너 안 읽기 격리, 백업 서비스와 복원, healthcheck, SIGTERM, 브라우저 이미지의 Chromium 기동, amd64·arm64 빌드
+- 컨테이너 이미지의 파이썬은 표준 라이브러리뿐이다(pip·git 없음, 실측). pandas 같은 패키지 분석은 컨테이너 밖에서만 된다
 - 단일 사용자 로컬 전용 — 다중 사용자 인증 없음. LAN 노출 시 주의
 - **검색은 키 없는 DuckDuckGo** — 같은 주소에서 요청이 이어지면 DuckDuckGo가 사람-확인 페이지를 돌려줍니다. 그때 `search.web`은 뉴스 질문이면 Google 뉴스 목록(제목·언론사·발행 시각)으로, 그 밖이면 Wikipedia 검색으로 대체하고 출처를 결과에 적습니다(Wikipedia는 백과사전이라 블로그 글은 없음). Wikipedia는 질의의 모든 단어를 맞추므로 "… definition summary"처럼 주제 뒤에 할 말이 붙은 질의에는 무관한 문서가 첫 결과로 옵니다(실측). 첫 결과가 주제를 담지 않으면 끝에서 한 단어씩 덜어낸 질의로 다시 묻고, 찾은 문서를 전부 남긴 채 제목이 질의를 얼마나 담는지로 순서를 정합니다. 모두 실패하면 모델에게 "검색어를 바꿔 재시도하지 말 것"까지 알려 줍니다
 - **Discord·Slack 실연동** — 자격증명 없음. 가짜 게이트웨이 소켓·가짜 Web API에 맞춘 유닛 테스트로만 검증했습니다(연결·재접속·허용 서버·채널 발견·`/start` 바인딩)

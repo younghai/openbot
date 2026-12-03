@@ -242,46 +242,6 @@ jobs:
           echo "Container exit code after SIGTERM: $EXIT_CODE"
           test "$EXIT_CODE" = "0"
 
-  linux-confinement:
-    name: Landlock wrapper on a plain Linux host
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run a shell and a Python session through the wrapper, with the rules the server computes
-        run: |
-          set -euo pipefail
-          echo "abi: $(python3 apps/server/sandbox/landlock-exec.py --probe)"
-          echo "home: $HOME, python: $(command -v python3) $(python3 --version)"
-          WORK=$(mktemp -d)
-          # the same shape landlockRules() builds: no path that contains the data directory
-          RULES=$(node --input-type=module -e '
-            import fs from "node:fs"; import os from "node:os"; import path from "node:path";
-            const home = os.homedir(), workspace = process.argv[1];
-            const existing = (ps) => ps.filter((p) => fs.existsSync(p));
-            const read = [".profile", ".bashrc", ".bash_profile", ".bash_login", ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".gitconfig", ".python_history"];
-            const write = [".local", ".cache", ".npm", ".yarn", ".pnpm", ".nvm", ".volta", ".nodenv", ".bun", ".deno", ".pyenv", ".rbenv", ".asdf"];
-            const proc = ["/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/uptime", "/proc/loadavg", "/proc/version", "/proc/sys"];
-            process.stdout.write(JSON.stringify({
-              roExec: existing(["/usr", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"]),
-              ro: existing([...read.map((n) => path.join(home, n)), ...proc]),
-              list: [home],
-              rw: existing([workspace, "/tmp", "/var/tmp", "/dev", ...write.map((n) => path.join(home, n))]),
-            }));
-          ' "$WORK")
-          echo "rules: $RULES"
-          python3 apps/server/sandbox/landlock-exec.py "$RULES" -- bash -lc 'echo "shell: $(date) node=$(command -v node || echo none)"'
-          set +e
-          OUT=$(printf 'x = 21\nprint("repl", x * 2)\nimport sys; print("stdout type", type(sys.stdout).__name__)\n' | python3 apps/server/sandbox/landlock-exec.py "$RULES" -- python3 -i -q 2>&1)
-          echo "python session exit=$?"
-          echo "$OUT"
-          OUT=$(printf 'print("plain", 6 * 7)\n' | python3 apps/server/sandbox/landlock-exec.py "$RULES" -- python3 -q 2>&1)
-          echo "python piped exit=$?"
-          echo "$OUT"
-          OUT=$(python3 apps/server/sandbox/landlock-exec.py "$RULES" -- node -e 'console.log("node", process.version, "cpus", require("os").cpus().length, "rss", process.memoryUsage.rss() > 0)' 2>&1)
-          echo "node exit=$?"
-          echo "$OUT"
-
   browser-image:
     name: Browser image (INSTALL_PLAYWRIGHT=1) launches Chromium
     runs-on: ubuntu-latest

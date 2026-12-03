@@ -866,32 +866,35 @@ try {
     const composer = page.locator("textarea[placeholder^='메시지 입력']").first();
     const banner = page.locator(".approval-banner");
     const receipt = (label: "승인됨" | "거부됨") => page.locator(".card.small", { has: page.locator(".badge", { hasText: label }) }).filter({ hasText: "terminal.exec" });
-    const results = page.locator(".tool-card", { hasText: "terminal.exec" });
+    // what the server recorded for every terminal.exec of the conversation: the card only shows the command
+    const runs = async (): Promise<number> => ((await tapi(`/api/conversations/${conv.id}/messages`)).body as { role: string; tool_name?: string; tool_result?: string }[])
+      .filter((m) => m.role === "tool" && m.tool_name === "terminal.exec")
+      .map((m) => JSON.parse(String(m.tool_result ?? "{}")) as { exitCode?: number; stdout?: string })
+      .filter((r) => r.exitCode === 0 && String(r.stdout ?? "").includes("hello from mock bot")).length;
+    const cards = page.locator(".tool-card", { hasText: "terminal.exec" });
 
     await composer.fill("terminal 로 run 해줘");
     await composer.press("Enter");
     // the ask used to live in the Inbox only: in the conversation the turn looked stuck until the person found another page
     const asked = await waitFor(async () => (await banner.count()) === 1 && /terminal\.exec/.test(await banner.innerText()), 30_000, "approval banner in the conversation");
     const askedText = asked ? (await banner.innerText()).replace(/\s+/g, " ") : "";
-    const resultsBefore = await results.count();
+    const runsBefore = await runs();
     await banner.getByRole("button", { name: "승인", exact: true }).click();
     const approved = await waitFor(async () => (await receipt("승인됨").count()) >= 1 && (await banner.count()) === 0 && idleAuth(conv.id), 60_000, "approval receipt, job finished");
-    await sleep(800);
-    const ran = await waitFor(async () => (await results.count()) > resultsBefore && /hello from mock bot/.test(await results.last().innerText()), 15_000, "the approved command's result is drawn");
+    const ranOnce = await waitFor(async () => (await runs()) === runsBefore + 1 && (await cards.filter({ hasNot: page.locator(".tool-head", { hasText: "실행 중" }) }).count()) >= 1, 15_000, "the approved command ran and its card is no longer pending");
     const receiptsAfterApprove = await receipt("승인됨").count();
 
     // a refusal leaves its own trace, and nothing runs
     await composer.fill("terminal 로 run 해줘 한 번 더");
     await composer.press("Enter");
     const askedAgain = await waitFor(async () => (await banner.count()) === 1, 30_000, "second approval banner");
-    const resultsBeforeDeny = await results.count();
     await banner.getByRole("button", { name: "거부", exact: true }).click();
     const denied = await waitFor(async () => (await receipt("거부됨").count()) >= 1 && (await banner.count()) === 0 && idleAuth(conv.id), 60_000, "denial receipt, job finished");
-    await sleep(800);
-    const nothingRan = (await results.count()) === resultsBeforeDeny;
+    await sleep(1000);
+    const nothingRan = (await runs()) === runsBefore + 1;
     record("a tool that needs approval asks inside the conversation, and the decision stays there as a receipt",
-      asked && /승인 대기 중/.test(askedText) && approved && ran && receiptsAfterApprove === 1 && askedAgain && denied && nothingRan && s.problems().length === 0,
-      `asked="${askedText.slice(0, 60)}" approved receipt=${approved} command ran=${ran} refused receipt=${denied} nothing ran after refusal=${nothingRan} problems=${JSON.stringify(s.problems().slice(0, 3))}`);
+      asked && /승인 대기 중/.test(askedText) && approved && ranOnce && receiptsAfterApprove === 1 && askedAgain && denied && nothingRan && s.problems().length === 0,
+      `asked="${askedText.slice(0, 60)}" approved receipt=${approved} command ran=${ranOnce} refused receipt=${denied} nothing ran after refusal=${nothingRan} problems=${JSON.stringify(s.problems().slice(0, 3))}`);
     await s.ctx.close();
   }
 

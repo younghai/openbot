@@ -113,7 +113,8 @@ jobs:
           echo "container hardening: $HARDENING"
           grep -q "ALL" <<<"$HARDENING"
           grep -q "no-new-privileges" <<<"$HARDENING"
-          grep -q "max-size=10m" <<<"$HARDENING"
+          grep -q "max-size:10m" <<<"$HARDENING"
+          grep -q "max-file:3" <<<"$HARDENING"
 
           step "timezone"
           # Routines fire by the server's clock: the TZ the container is given is the one it reports

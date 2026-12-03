@@ -138,9 +138,13 @@ describe("read confinement of commands", () => {
       expect(outside.stdout).toBe("");
       expect(outside.exitCode).not.toBe(0);
       expect(outside.stderr).toMatch(/not permitted|permission denied/i);
-      // the workspace itself stays writable, which is the point of the whole arrangement
+      // the workspace itself stays writable and listable, which is the point of the whole arrangement
       const inside = await localProvider.run({}, dir, "echo kept > note.txt && cat note.txt", 5000);
       expect(inside).toMatchObject({ exitCode: 0, stdout: "kept\n" });
+      // listing a directory is its own right (a Python import needs it), and node reads its own
+      // memory use from /proc/self/stat on Linux
+      const tooling = await localProvider.run({}, dir, 'ls note.txt && node -e "process.exit(process.memoryUsage.rss() > 0 ? 0 : 1)"', 8000);
+      expect(tooling).toMatchObject({ exitCode: 0, stdout: "note.txt\n" });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

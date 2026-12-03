@@ -72,13 +72,18 @@ def main():
         fail("create ruleset")
 
     rules = json.loads(args[0])
-    read = READ_FILE
+    # listing a directory is its own right: without it a Python import cannot look into a package
+    # and `ls` fails on the command's own workspace (measured on a CI runner)
+    read = READ_FILE | READ_DIR
     # REFER is needed to move a file from one directory to another, TRUNCATE to shorten one that exists
     write = read | EXECUTE | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | (handled & (MAKE_ALL | REFER | TRUNCATE))
     wanted = [(p, read | EXECUTE) for p in rules.get("roExec", [])]
     wanted += [(p, read) for p in rules.get("ro", [])]
     wanted += [(p, READ_DIR) for p in rules.get("list", [])]
     wanted += [(p, write) for p in rules.get("rw", [])]
+    # /proc/self is the helper's own pid directory, and the command inherits the pid: tools read
+    # their memory use from /proc/self/stat (node's process.memoryUsage does, and failed with EACCES)
+    wanted.append(("/proc/self", read))
     for path, access in wanted:
         try:
             fd = os.open(path, os.O_PATH | os.O_CLOEXEC)

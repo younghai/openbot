@@ -26,6 +26,8 @@ COPY --from=builder /prod/server/package.json ./package.json
 COPY --from=builder /prod/server/dist/ ./dist/
 COPY --from=builder /prod/server/node_modules/ ./node_modules/
 COPY --from=builder /app/apps/web/dist/ ./web-dist/
+# The full backup and restore scripts run inside the container: `docker compose run --rm backup`.
+COPY scripts/ ./scripts/
 
 RUN if [ "$INSTALL_PLAYWRIGHT" = "1" ]; then \
       ./node_modules/.bin/playwright install --with-deps chromium && \

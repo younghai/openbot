@@ -115,9 +115,11 @@ export function ensureProfile(): string | null {
 const LANDLOCK_HELPER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../sandbox/landlock-exec.py");
 
 /** What a confined command may still reach under its home: the shell start-up files, and where
- *  pip, npm and build tools keep what they install for the user. The rest of home is not listed. */
+ *  pip, npm and version managers keep what they install for the user. Without the version
+ *  managers, node or python itself lives in a directory the command cannot execute anything from
+ *  (measured on a CI runner: every login shell printed "~/.nvm/nvm.sh: Permission denied"). */
 const HOME_READ_FILES = [".profile", ".bashrc", ".bash_profile", ".bash_login", ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".gitconfig", ".python_history"];
-const HOME_WRITE_DIRS = [".local", ".cache", ".npm"];
+const HOME_WRITE_DIRS = [".local", ".cache", ".npm", ".yarn", ".pnpm", ".nvm", ".volta", ".nodenv", ".bun", ".deno", ".pyenv", ".rbenv", ".asdf"];
 /** Kernel files tools read to count cores or read memory. The rest of /proc stays shut, which
  *  includes any process's `environ`. */
 export const PROC_READ = ["/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/uptime", "/proc/loadavg", "/proc/version", "/proc/sys"];

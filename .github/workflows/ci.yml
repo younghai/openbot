@@ -58,8 +58,10 @@ jobs:
           # quits first. Measured on 2026-12-03, on a run where the server took seven seconds to listen.
           export OPENBOT_PORT=18940
           API=http://127.0.0.1:18940
+          step() { echo "== $1"; }
           trap 'docker compose logs --no-color openbot || true; docker compose down -v >/dev/null 2>&1 || true' EXIT
 
+          step "token file"
           # docs/deploy-vps.md step 2, run as written: the access token is a file inside the data volume
           TOKEN=$(docker compose run --rm --entrypoint node openbot -e '
             const fs = require("fs"), crypto = require("crypto"), file = "/data/.auth-token";
@@ -69,12 +71,14 @@ jobs:
           test "${#TOKEN}" = "48"
           docker compose up -d --no-build 2>up.err || { cat up.err; exit 1; }
 
+          step "uid, python, wrapper"
           # Non-root runtime user, Python, and the Landlock wrapper inside the image
           UID_VAL=$(docker compose exec -T openbot id -u)
           test "$UID_VAL" != "0"
           docker compose exec -T openbot python3 --version
           docker compose exec -T openbot python3 sandbox/landlock-exec.py --probe
 
+          step "health"
           # Health probe (unauthenticated)
           for i in $(seq 1 30); do
             if curl -fsS -o /dev/null "$API/api/health" 2>/dev/null; then
@@ -85,6 +89,7 @@ jobs:
           test "$(curl -fsS -o /dev/null -w '%{http_code}' "$API/api/health")" = "200"
           grep -q "\"version\":\"0.1.0\"" <<<"$(curl -fsS "$API/api/health")"
 
+          step "web ui"
           # Web UI served with security headers
           HEADERS=$(curl -fsSI "$API/")
           grep -qi "x-content-type-options: nosniff" <<<"$HEADERS"
@@ -92,6 +97,7 @@ jobs:
           INDEX=$(curl -fsS "$API/")
           grep -qi 'id="root"' <<<"$INDEX"
 
+          step "auth"
           # Auth enforcement: no token -> 401, query token on general API -> 401, Bearer -> 200.
           # The token came from the file, and it is in no process's environment.
           test "$(curl -s -o /dev/null -w '%{http_code}' "$API/api/bootstrap")" = "401"
@@ -101,6 +107,7 @@ jobs:
           test -n "$ENVIRON"
           ! grep -q "$TOKEN" <<<"$ENVIRON"
 
+          step "hardening keys"
           # The hardening keys of the compose file reached the container
           HARDENING=$(docker inspect openbot --format '{{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.LogConfig.Config}}')
           echo "container hardening: $HARDENING"
@@ -108,10 +115,13 @@ jobs:
           grep -q "no-new-privileges" <<<"$HARDENING"
           grep -q "max-size=10m" <<<"$HARDENING"
 
+          step "timezone"
           # Routines fire by the server's clock: the TZ the container is given is the one it reports
           BOOT=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/api/bootstrap")
+          echo "bootstrap timezone: $(node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).timezone);' <<<"$BOOT")"
           grep -q '"timezone":"Asia/Seoul"' <<<"$BOOT"
 
+          step "bot and first terminal command"
           # Verify terminal.exec executes on Linux via built-in mock provider, confined
           curl -fsS -X POST "$API/api/tool-policies/presets/workshop/apply" -H "Authorization: Bearer $TOKEN" >/dev/null
           BOT_JSON=$(curl -fsS -X POST "$API/api/bots" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"name":"DockerSmoke","emoji":"🐳"}')
@@ -141,6 +151,7 @@ jobs:
           ' <<<"$MSGS")"
           test "$OK" = "1"
 
+          step "confinement through the server"
           # Read confinement. A stored credential makes the key file exist. The mock's probe command then
           # tries to read the key, the database and the token file, and must come away with none of them.
           curl -fsS -X PUT "$API/api/settings/credentials" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"key":"SANDBOX_PROBE_KEY","value":"probe"}' >/dev/null
@@ -174,6 +185,7 @@ jobs:
             process.exit(leaked || !refused ? 1 : 0);
           ' "$RESULT" "$KEY" "$TOKEN"
 
+          step "wrapper by hand"
           # The wrapper by hand, with rules shaped like the server's own: what is listed works, the rest
           # is refused. Git and pip are not in the image; those two lines only report.
           RULES='{"roExec":["/usr","/usr/local","/bin","/sbin","/lib","/lib64","/etc"],"ro":["/proc/cpuinfo","/proc/meminfo","/proc/stat","/proc/loadavg"],"list":["/home/node"],"rw":["/tmp","/dev","/home/node"]}'
@@ -199,6 +211,7 @@ jobs:
           ! grep -q "reached-marker" <<<"$OUT"
           docker compose exec -T openbot test ! -e /data/probe-write
 
+          step "backup and restore"
           # Full backup through the compose service, copied off the container the way an operator would
           docker compose run --rm backup
           NAME=$(docker compose exec -T openbot sh -c 'ls /data/backups | head -n 1')
@@ -210,6 +223,7 @@ jobs:
           RESTORED=$(docker compose run --rm backup scripts/restore.mjs --archive "/data/backups/$NAME" --data-dir /tmp/restored)
           grep -q '"integrityCheck":"ok"' <<<"$RESTORED"
 
+          step "compose healthcheck"
           # The compose healthcheck turns healthy once the server answers
           for i in $(seq 1 24); do
             STATUS=$(docker inspect openbot --format '{{.State.Health.Status}}')
@@ -220,11 +234,52 @@ jobs:
           echo "health: $STATUS"
           test "$STATUS" = "healthy"
 
+          step "sigterm"
           # Graceful shutdown via SIGTERM must exit 0 cleanly (docker-init forwards the signal)
           docker compose stop -t 5 openbot
           EXIT_CODE=$(docker inspect openbot --format '{{.State.ExitCode}}')
           echo "Container exit code after SIGTERM: $EXIT_CODE"
           test "$EXIT_CODE" = "0"
+
+  linux-confinement:
+    name: Landlock wrapper on a plain Linux host
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run a shell and a Python session through the wrapper, with the rules the server computes
+        run: |
+          set -euo pipefail
+          echo "abi: $(python3 apps/server/sandbox/landlock-exec.py --probe)"
+          echo "home: $HOME, python: $(command -v python3) $(python3 --version)"
+          WORK=$(mktemp -d)
+          # the same shape landlockRules() builds: no path that contains the data directory
+          RULES=$(node --input-type=module -e '
+            import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+            const home = os.homedir(), workspace = process.argv[1];
+            const existing = (ps) => ps.filter((p) => fs.existsSync(p));
+            const read = [".profile", ".bashrc", ".bash_profile", ".bash_login", ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".gitconfig", ".python_history"];
+            const write = [".local", ".cache", ".npm", ".yarn", ".pnpm", ".nvm", ".volta", ".nodenv", ".bun", ".deno", ".pyenv", ".rbenv", ".asdf"];
+            const proc = ["/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/uptime", "/proc/loadavg", "/proc/version", "/proc/sys"];
+            process.stdout.write(JSON.stringify({
+              roExec: existing(["/usr", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"]),
+              ro: existing([...read.map((n) => path.join(home, n)), ...proc]),
+              list: [home],
+              rw: existing([workspace, "/tmp", "/var/tmp", "/dev", ...write.map((n) => path.join(home, n))]),
+            }));
+          ' "$WORK")
+          echo "rules: $RULES"
+          python3 apps/server/sandbox/landlock-exec.py "$RULES" -- bash -lc 'echo "shell: $(date) node=$(command -v node || echo none)"'
+          set +e
+          OUT=$(printf 'x = 21\nprint("repl", x * 2)\nimport sys; print("stdout type", type(sys.stdout).__name__)\n' | python3 apps/server/sandbox/landlock-exec.py "$RULES" -- python3 -i -q 2>&1)
+          echo "python session exit=$?"
+          echo "$OUT"
+          OUT=$(printf 'print("plain", 6 * 7)\n' | python3 apps/server/sandbox/landlock-exec.py "$RULES" -- python3 -q 2>&1)
+          echo "python piped exit=$?"
+          echo "$OUT"
+          OUT=$(python3 apps/server/sandbox/landlock-exec.py "$RULES" -- node -e 'console.log("node", process.version, "cpus", require("os").cpus().length, "rss", process.memoryUsage.rss() > 0)' 2>&1)
+          echo "node exit=$?"
+          echo "$OUT"
 
   browser-image:
     name: Browser image (INSTALL_PLAYWRIGHT=1) launches Chromium

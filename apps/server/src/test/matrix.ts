@@ -192,7 +192,7 @@ let alphaId = "", alphaConv = "";
   const r2 = m2 ? JSON.parse(m2.tool_result) : null;
   record("python interpreter: stateful session across messages",
     s1.status === "done" && String(r1?.stdout ?? "").includes("hello 42") && s2.status === "done" && String(r2?.stdout ?? "").includes("kept: 42"),
-    `run1="${String(r1?.stdout ?? "").trim().slice(0, 40)}" run2="${String(r2?.stdout ?? "").trim().slice(0, 40)}"`);
+    `run1="${String(r1?.stdout ?? "").trim().slice(0, 40)}" run2="${String(r2?.stdout ?? "").trim().slice(0, 40)}" err1="${String(r1?.stderr ?? "").replace(/\s+/g, " ").slice(0, 160)}"`);
 }
 
 // 3b/3c. approval queue: side-effect tools wait for a human decision before running

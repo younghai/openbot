@@ -789,6 +789,158 @@ try {
     await s.ctx.close();
   }
 
+  // ------------------------------------------------------------ interrupted job: review card, retry, dismiss
+  {
+    // the server answers this part only with the token, so the harness's own api() is not enough
+    const tapi = (p: string, init: RequestInit = {}) => api(p, { ...init, headers: { Authorization: `Bearer ${TOKEN}`, ...((init.headers as Record<string, string>) ?? {}) } });
+    const idleAuth = (convId: string) => tapi("/api/queue").then((r) => !(r.body as { conversation_id: string; status: string }[]).some((j) => j.conversation_id === convId && ["pending", "running"].includes(j.status)));
+    const job = (id: string) => tapi("/api/queue").then((r) => (r.body as { id: string; status: string; result: string | null }[]).find((j) => j.id === id));
+    const s = await session(browser, { token: TOKEN });
+    const { page } = s;
+    await openApp(page);
+    const boot = (await tapi("/api/bootstrap")).body as { bots: { id: string; name: string }[]; conversations: { id: string; kind: string; bot_id: string }[] };
+    const bot = boot.bots.find((b) => b.name === "문지기")!;
+    const conv = boot.conversations.find((c) => c.kind === "dm" && c.bot_id === bot.id)!;
+    const openChat = async (): Promise<void> => {
+      await page.locator(".sidebar .side-item", { hasText: "문지기" }).first().click();
+      await waitFor(async () => (await page.locator(".chat-page").count()) === 1 && /문지기/.test(await title(page)), 15_000, "문지기's conversation opens");
+    };
+    // the page shows the newest job of the conversation when it is 'interrupted' (it used to say nothing, and the ask was to retry blind)
+    const insert = (id: string, prompt: string, at: number): void => {
+      const db = new DatabaseSync(path.join(dataDir, "openbot.db"));
+      db.prepare("INSERT INTO queue_jobs (id, bot_id, conversation_id, prompt, source, status, result, created_at, finished_at) VALUES (?,?,?,?,?,?,?,?,?)")
+        .run(id, bot.id, conv.id, prompt, "user", "interrupted", "서버 재시작으로 중단됨(UI 게이트)", at, at + 1);
+      db.close();
+    };
+    const card = page.locator("[role=status]", { hasText: "중단된 작업" });
+    const replies = page.locator(".msg.assistant .bubble.md");
+
+    insert("ui-interrupted-retry", "중단된 작업을 이어서", Date.now() + 60_000);
+    await openChat();
+    const shown = await waitFor(async () => (await card.count()) === 1 && (await card.innerText()).includes("UI 게이트"), 15_000, "interrupted job card");
+    const before = await replies.count();
+    await card.locator("button", { hasText: "리뷰 후 재시도" }).click();
+    const cardGone = await waitFor(async () => (await card.count()) === 0, 10_000, "card leaves after retry");
+    let retriedAs = "";
+    const ran = await waitFor(async () => {
+      const old = await job("ui-interrupted-retry");
+      const next = ((await tapi("/api/queue")).body as { id: string; conversation_id: string; status: string; prompt: string }[]).find((j) => j.conversation_id === conv.id && j.prompt === "중단된 작업을 이어서" && j.id !== "ui-interrupted-retry");
+      if (old?.status !== "retried" || next?.status !== "done") return false;
+      retriedAs = next.id;
+      return true;
+    }, 60_000, "retried job runs to the end");
+    const answered = await waitFor(async () => (await replies.count()) > before && idleAuth(conv.id), 30_000, "the retried job's answer is in the conversation");
+    record("an interrupted job shows a review card in its conversation; retry runs it again and the card leaves",
+      shown && cardGone && ran && answered,
+      `card=${shown} card gone=${cardGone} old job=${(await job("ui-interrupted-retry"))?.status} new job=${retriedAs ? (await job(retriedAs))?.status : "missing"} answered=${answered}`);
+
+    // dismissing is for a job whose partial effects are all the person wanted: it ends without running again
+    insert("ui-interrupted-dismiss", "굳이 다시 돌릴 필요 없는 작업", Date.now() + 120_000);
+    await openApp(page);
+    await openChat();
+    const shownAgain = await waitFor(async () => (await card.count()) === 1 && (await card.innerText()).includes("UI 게이트"), 15_000, "second interrupted job card");
+    await card.locator("button", { hasText: "무시" }).click();
+    const goneAgain = await waitFor(async () => (await card.count()) === 0 && (await job("ui-interrupted-dismiss"))?.status === "cancelled", 10_000, "dismissed job ends as cancelled");
+    await sleep(1500);
+    const notRun = ((await tapi("/api/queue")).body as { prompt: string }[]).filter((j) => j.prompt === "굳이 다시 돌릴 필요 없는 작업").length === 1;
+    record("an interrupted job can be dismissed: the card leaves, the job ends as cancelled, nothing runs",
+      shownAgain && goneAgain && notRun && s.problems().length === 0,
+      `card=${shownAgain} gone=${goneAgain} job=${(await job("ui-interrupted-dismiss"))?.status} ran again=${!notRun} problems=${JSON.stringify(s.problems().slice(0, 3))}`);
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ a tool that needs approval, decided in the conversation
+  {
+    const tapi = (p: string, init: RequestInit = {}) => api(p, { ...init, headers: { Authorization: `Bearer ${TOKEN}`, ...((init.headers as Record<string, string>) ?? {}) } });
+    const idleAuth = (convId: string) => tapi("/api/queue").then((r) => !(r.body as { conversation_id: string; status: string }[]).some((j) => j.conversation_id === convId && ["pending", "running"].includes(j.status)));
+    const s = await session(browser, { token: TOKEN });
+    const { page } = s;
+    await openApp(page);
+    // the safe policy asks before terminal.exec; an earlier check may have left another policy in place
+    await tapi("/api/tool-policies/presets/safe/apply", { method: "POST" });
+    const boot = (await tapi("/api/bootstrap")).body as { bots: { id: string; name: string }[]; conversations: { id: string; kind: string; bot_id: string }[] };
+    const bot = boot.bots.find((b) => b.name === "문지기")!;
+    const conv = boot.conversations.find((c) => c.kind === "dm" && c.bot_id === bot.id)!;
+    await page.locator(".sidebar .side-item", { hasText: "문지기" }).first().click();
+    await waitFor(async () => (await page.locator(".chat-page").count()) === 1, 15_000, "문지기's conversation opens");
+    const composer = page.locator("textarea[placeholder^='메시지 입력']").first();
+    const banner = page.locator(".approval-banner");
+    const receipt = (label: "승인됨" | "거부됨") => page.locator(".card.small", { has: page.locator(".badge", { hasText: label }) }).filter({ hasText: "terminal.exec" });
+    const results = page.locator(".tool-card", { hasText: "terminal.exec" });
+
+    await composer.fill("terminal 로 run 해줘");
+    await composer.press("Enter");
+    // the ask used to live in the Inbox only: in the conversation the turn looked stuck until the person found another page
+    const asked = await waitFor(async () => (await banner.count()) === 1 && /terminal\.exec/.test(await banner.innerText()), 30_000, "approval banner in the conversation");
+    const askedText = asked ? (await banner.innerText()).replace(/\s+/g, " ") : "";
+    const resultsBefore = await results.count();
+    await banner.getByRole("button", { name: "승인", exact: true }).click();
+    const approved = await waitFor(async () => (await receipt("승인됨").count()) >= 1 && (await banner.count()) === 0 && idleAuth(conv.id), 60_000, "approval receipt, job finished");
+    await sleep(800);
+    const ran = await waitFor(async () => (await results.count()) > resultsBefore && /hello from mock bot/.test(await results.last().innerText()), 15_000, "the approved command's result is drawn");
+    const receiptsAfterApprove = await receipt("승인됨").count();
+
+    // a refusal leaves its own trace, and nothing runs
+    await composer.fill("terminal 로 run 해줘 한 번 더");
+    await composer.press("Enter");
+    const askedAgain = await waitFor(async () => (await banner.count()) === 1, 30_000, "second approval banner");
+    const resultsBeforeDeny = await results.count();
+    await banner.getByRole("button", { name: "거부", exact: true }).click();
+    const denied = await waitFor(async () => (await receipt("거부됨").count()) >= 1 && (await banner.count()) === 0 && idleAuth(conv.id), 60_000, "denial receipt, job finished");
+    await sleep(800);
+    const nothingRan = (await results.count()) === resultsBeforeDeny;
+    record("a tool that needs approval asks inside the conversation, and the decision stays there as a receipt",
+      asked && /승인 대기 중/.test(askedText) && approved && ran && receiptsAfterApprove === 1 && askedAgain && denied && nothingRan && s.problems().length === 0,
+      `asked="${askedText.slice(0, 60)}" approved receipt=${approved} command ran=${ran} refused receipt=${denied} nothing ran after refusal=${nothingRan} problems=${JSON.stringify(s.problems().slice(0, 3))}`);
+    await s.ctx.close();
+  }
+
+  // ------------------------------------------------------------ a file changed elsewhere while it was open in the editor
+  {
+    const tapi = (p: string, init: RequestInit = {}) => api(p, { ...init, headers: { Authorization: `Bearer ${TOKEN}`, ...((init.headers as Record<string, string>) ?? {}) } });
+    const put = (content: string) => tapi("/api/files/content", { method: "PUT", body: JSON.stringify({ scope: "workspace", path: "conflict-note.md", content }) });
+    const onDisk = async (): Promise<string> => String((await tapi("/api/files/content?scope=workspace&path=conflict-note.md")).body.content);
+    const s = await session(browser, { token: TOKEN });
+    const { page } = s;
+    await openApp(page);
+    await put("first version\n");
+    await openSide(page, "📁 파일 · 지식");
+    await page.locator(".files-tabs .btn", { hasText: "워크스페이스" }).click();
+    await page.locator(".file-row", { hasText: "conflict-note.md" }).first().click();
+    const editor = page.locator(".file-editor");
+    const opened = await waitFor(async () => (await editor.count()) === 1 && (await editor.inputValue()) === "first version\n", 15_000, "file open in the editor");
+    const save = page.locator(".files-preview button", { hasText: "저장" });
+    const alert = page.locator(".files-preview [role=alert]");
+    const note = page.locator(".files-preview .feedback");
+
+    // the draft is worth more than either version: a blind save used to overwrite what the bot had just written
+    await editor.fill("my draft\n");
+    await put("changed by the bot\n");
+    await save.click();
+    const stopped = await waitFor(async () => (await alert.count()) === 1, 10_000, "save stopped with a conflict card");
+    const stoppedText = stopped ? (await alert.innerText()).replace(/\s+/g, " ") : "";
+    const draftKept = (await editor.inputValue()) === "my draft\n";
+    const notClobbered = (await onDisk()) === "changed by the bot\n";
+    const saidWhy = /저장을 멈췄습니다/.test(await note.innerText());
+    await alert.getByRole("button", { name: "내 초안으로 덮어쓰기" }).click();
+    const overwrote = await waitFor(async () => (await onDisk()) === "my draft\n" && (await alert.count()) === 0, 10_000, "draft written by choice");
+
+    // the other way out: take the newer file and drop the draft
+    await editor.fill("second draft\n");
+    await put("changed once more\n");
+    await save.click();
+    const stoppedAgain = await waitFor(async () => (await alert.count()) === 1, 10_000, "second conflict card");
+    await alert.getByRole("button", { name: "최신 내용 불러오기" }).click();
+    const reloaded = await waitFor(async () => (await editor.inputValue()) === "changed once more\n" && (await alert.count()) === 0, 10_000, "newer file loaded");
+    const stillTheirs = (await onDisk()) === "changed once more\n";
+    // the 409 that does the asking is the browser's own console line, not a fault of the page
+    const faults = s.problems().filter((p) => !/\b409\b/.test(p));
+    record("saving a file that changed elsewhere is stopped with a reason; the draft survives, and the person chooses which version wins",
+      opened && stopped && /외부\(또는 봇\)에서 변경되었습니다/.test(stoppedText) && draftKept && notClobbered && saidWhy && overwrote && stoppedAgain && reloaded && stillTheirs && faults.length === 0,
+      `opened=${opened} stopped="${stoppedText.slice(0, 50)}" draft kept=${draftKept} other version intact=${notClobbered} overwrite by choice=${overwrote} reload newer=${reloaded} problems=${JSON.stringify(faults.slice(0, 3))}`);
+    await s.ctx.close();
+  }
+
   await browser.close();
 } catch (err) {
   console.error(err instanceof Error ? err.stack ?? err.message : String(err));

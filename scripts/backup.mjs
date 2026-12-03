@@ -10,7 +10,6 @@
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -38,6 +37,11 @@ function parseArgs(argv) {
 }
 
 const { dataDir, outFile, includeSecret } = parseArgs(process.argv.slice(2));
+
+function stagingDir(dir) {
+  fs.mkdirSync(path.join(dir, "backups"), { recursive: true });
+  return fs.mkdtempSync(path.join(dir, "backups", ".stage-"));
+}
 const dbPath = path.join(dataDir, "openbot.db");
 if (!fs.existsSync(dbPath)) {
   console.error(`openbot.db not found at ${dbPath}`);
@@ -54,7 +58,9 @@ const SKIPPED = new Set([
   ".secret", "backups", "checkpoints", "browser-profiles", ".auth-token", "terminal-sandbox.sb",
 ]);
 
-const stage = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-backup-stage-"));
+// Under backups/ on purpose: the staging copy holds the key and the database, and that is the one
+// place in the data directory a command a bot runs cannot read. The system temp directory is shared.
+const stage = stagingDir(dataDir);
 try {
   const snapshotPath = path.join(stage, "openbot.db");
   const db = new DatabaseSync(dbPath, { readOnly: true });

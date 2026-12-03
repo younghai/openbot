@@ -133,9 +133,17 @@ export interface LandlockRules {
   rw: string[];
 }
 
+/** A listed directory opens everything beneath it, so none of them may contain the data directory:
+ *  with the data under /tmp (the unit tests do that), listing /tmp handed a command the vault key
+ *  (measured on the CI runner, 2026-12-03). Home is listed for names only and stays. */
+function notAboveDataDir(p: string): boolean {
+  const data = resolvedDataDir();
+  return p !== data && !data.startsWith(p + path.sep);
+}
+
 /** What a confined command may reach on Linux. Nothing under the data directory is on the list but its own workspace. */
 export function landlockRules(workspaceDir: string, home: string = HOME): LandlockRules {
-  const existing = (paths: string[]): string[] => paths.filter((p) => fs.existsSync(p));
+  const existing = (paths: string[]): string[] => paths.filter((p) => fs.existsSync(p) && notAboveDataDir(p));
   return {
     roExec: existing(["/usr", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"]),
     ro: existing([...HOME_READ_FILES.map((n) => path.join(home, n)), ...PROC_READ]),

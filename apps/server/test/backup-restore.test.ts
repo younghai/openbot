@@ -89,7 +89,8 @@ describe("full backup and restore scripts", () => {
       expect(fs.readFileSync(path.join(dstDir, "knowledge", "conv-1", "notes.md"), "utf8")).toBe("knowledge source");
       expect(fs.readFileSync(path.join(dstDir, "mcp-memory.json"), "utf8")).toBe('{"entities":[]}');
       expect(fs.existsSync(path.join(dstDir, ".auth-token"))).toBe(false);
-      expect(fs.existsSync(path.join(dstDir, "backups"))).toBe(false);
+      // restore stages under backups/ and leaves the empty directory; the archived one is not restored into it
+      expect(fs.readdirSync(path.join(dstDir, "backups"))).toEqual([]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

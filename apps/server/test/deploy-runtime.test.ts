@@ -86,6 +86,9 @@ describe("read confinement of commands", () => {
       expect(listed.filter((p) => p.startsWith(base + "/")).sort()).toEqual([workspace, home].sort());
       expect(rules.list).toEqual([home]);
       expect(rules.roExec).toContain("/usr/local");
+      // the directory that holds this process's own data directory is never among them
+      const above = [...rules.roExec, ...rules.ro, ...rules.rw].filter((p) => DATA_DIR.startsWith(p + "/"));
+      expect(above).toEqual([]);
       // no file of another process is readable: only the kernel's own counters are listed under /proc
       expect(listed.filter((p) => p.startsWith("/proc/")).every((p) => PROC_READ.includes(p))).toBe(true);
     } finally {
@@ -95,7 +98,15 @@ describe("read confinement of commands", () => {
 
   it("wraps a command in whatever confines this host", () => {
     const kind = confinementKind();
-    const argv = confinedArgv(["/bin/echo", "x"], "/tmp/ws");
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-wrap-"));
+    try {
+      expectWrapped(kind, confinedArgv(["/bin/echo", "x"], workspace), workspace);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  function expectWrapped(kind: ReturnType<typeof confinementKind>, argv: string[], workspace: string): void {
     if (!kind) {
       expect(argv).toEqual(["/bin/echo", "x"]);
       return;
@@ -107,9 +118,9 @@ describe("read confinement of commands", () => {
     }
     expect(argv[0]).toMatch(/python3$/);
     expect(argv[1]).toMatch(/landlock-exec\.py$/);
-    expect(JSON.parse(argv[2]).rw).toContain("/tmp/ws");
+    expect(JSON.parse(argv[2]).rw).toContain(workspace);
     expect(argv[3]).toBe("--");
-  });
+  }
 
   it("keeps the vault key, the database and the access token file unreadable to a command", async () => {
     const kind = confinementKind();

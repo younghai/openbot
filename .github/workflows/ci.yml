@@ -133,6 +133,12 @@ jobs:
             fi
             sleep 1
           done
+          echo "first terminal result: $(node -e '
+            const body = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const msgs = Array.isArray(body) ? body : (body.messages ?? []);
+            const hit = msgs.find((m) => m.role === "tool" && m.tool_name === "terminal.exec");
+            process.stdout.write(hit ? String(hit.tool_result) : "no terminal.exec tool message yet");
+          ' <<<"$MSGS")"
           test "$OK" = "1"
 
           # Read confinement. A stored credential makes the key file exist. The mock's probe command then
@@ -140,6 +146,7 @@ jobs:
           curl -fsS -X PUT "$API/api/settings/credentials" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"key":"SANDBOX_PROBE_KEY","value":"probe"}' >/dev/null
           KEY=$(docker compose exec -T openbot cat /data/.secret)
           PROVIDERS=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/api/computer-providers")
+          echo "local computer: $(node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).local?.detail);' <<<"$PROVIDERS")"
           grep -q "read-confined: Landlock ABI" <<<"$PROVIDERS"
           curl -fsS -X POST "$API/api/conversations/$CONV_ID/messages" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"content":"sandbox test"}' >/dev/null
           RESULT=""

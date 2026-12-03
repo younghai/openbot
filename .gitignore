@@ -9,3 +9,5 @@ data/
 openbot-v2/
 .codegraph/
 .zcode/
+__pycache__/
+*.pyc

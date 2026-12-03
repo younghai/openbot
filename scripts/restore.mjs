@@ -8,7 +8,6 @@
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -43,7 +42,11 @@ if (fs.existsSync(targetDb) && !force) {
   process.exit(1);
 }
 
-const stage = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-restore-stage-"));
+// Under backups/ on purpose, like the backup's staging copy: the archive holds the key and the
+// database, and the system temp directory is shared with every command a bot runs.
+const stageDir = path.join(dataDir, "backups");
+fs.mkdirSync(stageDir, { recursive: true });
+const stage = fs.mkdtempSync(path.join(stageDir, ".stage-"));
 try {
   execFileSync("tar", ["-xzf", archive, "-C", stage], { stdio: "pipe" });
   const stagedDb = path.join(stage, "openbot.db");

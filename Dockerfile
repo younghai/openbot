@@ -1,4 +1,6 @@
-FROM node:24-slim AS builder
+# Built on the runner's own architecture: the output is JavaScript only, so the same build serves
+# linux/amd64 and linux/arm64 without an emulator.
+FROM --platform=$BUILDPLATFORM node:24-slim AS builder
 WORKDIR /app
 
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
@@ -15,6 +17,8 @@ RUN pnpm --filter @openbot/server build && \
 
 FROM node:24-slim
 ARG INSTALL_PLAYWRIGHT=0
+# The release workflow passes the git tag; a local build reports the version in the source
+ARG OPENBOT_VERSION=0.1.0
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update && \
@@ -28,13 +32,15 @@ COPY --from=builder /prod/server/node_modules/ ./node_modules/
 COPY --from=builder /app/apps/web/dist/ ./web-dist/
 # The full backup and restore scripts run inside the container: `docker compose run --rm backup`.
 COPY scripts/ ./scripts/
+# Every command and Python session a bot runs is wrapped in this (Landlock, no privilege needed).
+COPY apps/server/sandbox/ ./sandbox/
 
 RUN if [ "$INSTALL_PLAYWRIGHT" = "1" ]; then \
       ./node_modules/.bin/playwright install --with-deps chromium && \
       chmod -R a+rX /ms-playwright; \
     fi && \
-    mkdir -p /data && \
-    chown -R node:node /app /data
+    mkdir -p /data /home/node/.local /home/node/.cache /home/node/.npm && \
+    chown -R node:node /app /data /home/node/.local /home/node/.cache /home/node/.npm
 
 USER node
 
@@ -43,6 +49,7 @@ ENV OPENBOT_PORT=8940
 ENV OPENBOT_HOST=0.0.0.0
 ENV OPENBOT_DATA_DIR=/data
 ENV OPENBOT_WEB_DIST=/app/web-dist
+ENV OPENBOT_VERSION=$OPENBOT_VERSION
 
 VOLUME /data
 EXPOSE 8940

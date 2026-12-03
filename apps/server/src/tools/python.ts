@@ -1,16 +1,15 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { registerTool, retryHint } from "./gateway.js";
 import { COMMON_PACKAGES, describeEnv, pythonHint, type PythonEnv } from "./pythonHints.js";
 import { ensureWorkspace, workspaceFor } from "../computers/index.js";
-import { ensureProfile, sanitizedChildEnv } from "../computers/local.js";
+import { confinedArgv, pythonBin, sanitizedChildEnv } from "../computers/local.js";
 
 /**
  * 상태 유지 Python 인터프리터 (code-interpreter 패턴): 봇별로 python3 -i 프로세스가
  * 유지되어 변수·함수·import가 호출 사이에 지속된다. terminal.exec과 같은
- * sandbox-exec 읽기 격리 프로파일 하에서 실행된다.
+ * terminal.exec과 같은 읽기 격리(macOS sandbox-exec, Linux Landlock) 하에서 실행된다.
  *
  * 실행 프로토콜 (실측 프로토타입 v3): 다중 줄 래퍼는 REPL 파서가 망가뜨리므로
  * 실행은 항상 한 줄씩만 보낸다. 세션 시작 시 워크스페이스에 .openbot_runner.py를
@@ -67,14 +66,6 @@ setInterval(() => {
   }
 }, 60_000).unref();
 
-function pythonBin(): string {
-  try {
-    return execFileSync("which", ["python3"], { encoding: "utf8" }).trim() || "python3";
-  } catch {
-    return "python3";
-  }
-}
-
 /** Ask the interpreter the sessions will use what it has: ~15 ms, once. The description is written
  *  from it, so a model knows before its first call whether pandas is an option here. */
 function probeEnv(): PythonEnv {
@@ -95,9 +86,7 @@ function stripPrompts(s: string): string {
 
 function spawnSession(workspace: string): PySession {
   fs.writeFileSync(path.join(workspace, RUNNER_NAME), RUNNER_SOURCE, "utf8");
-  const sb = ensureProfile();
-  const py = pythonBin();
-  const argv = sb ? ["/usr/bin/sandbox-exec", "-f", sb, py, "-i", "-q"] : [py, "-i", "-q"];
+  const argv = confinedArgv([pythonBin(), "-i", "-q"], workspace);
   const proc = spawn(argv[0], argv.slice(1), {
     cwd: workspace,
     env: sanitizedChildEnv(process.env, {

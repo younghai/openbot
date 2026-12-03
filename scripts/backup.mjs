@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
- * Create a self-contained OpenBot backup archive (.tar.gz) with an atomic SQLite snapshot,
- * the credential encryption key (.secret, unless --no-secret), and workspace/skill/memory/media dirs.
+ * Create a self-contained OpenBot backup archive (.tar.gz): an atomic SQLite snapshot, the
+ * credential encryption key (.secret, unless --no-secret), and every other entry of the data
+ * directory (workspaces, skills, memory, media, knowledge sources, mcp-memory.json), except what
+ * SKIPPED names.
  *
  * Usage:
  *   node scripts/backup.mjs [--data-dir ./data] [--out ./openbot-backup.tar.gz] [--no-secret]
@@ -42,6 +44,16 @@ if (!fs.existsSync(dbPath)) {
   process.exit(1);
 }
 
+// Left out on purpose: the database and its journals (a snapshot goes in instead), the key (its own
+// switch), earlier archives, pre-run workspace checkpoints, browser profiles (cookie jars, large,
+// and torn while a browser is open), the access token, and the sandbox profile (written on start).
+// Measured 2026-12-03: a "full" archive used to copy four directories by name and lost the
+// knowledge sources and the MCP memory file that the server keeps next to them.
+const SKIPPED = new Set([
+  "openbot.db", "openbot.db-wal", "openbot.db-shm", "openbot.db-journal",
+  ".secret", "backups", "checkpoints", "browser-profiles", ".auth-token", "terminal-sandbox.sb",
+]);
+
 const stage = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-backup-stage-"));
 try {
   const snapshotPath = path.join(stage, "openbot.db");
@@ -62,12 +74,10 @@ try {
     includesSecret = true;
   }
 
-  for (const sub of ["computers", "skills", "memory", "media"]) {
-    const src = path.join(dataDir, sub);
-    if (fs.existsSync(src)) {
-      fs.cpSync(src, path.join(stage, sub), { recursive: true });
-      included.push(sub);
-    }
+  for (const name of fs.readdirSync(dataDir).sort()) {
+    if (SKIPPED.has(name)) continue;
+    fs.cpSync(path.join(dataDir, name), path.join(stage, name), { recursive: true });
+    included.push(name);
   }
 
   fs.mkdirSync(path.dirname(outFile), { recursive: true });

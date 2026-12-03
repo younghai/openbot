@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "0.1.0";
+/** The release workflow bakes the git tag into the image; a local build reports the version in the source. */
+export const VERSION = process.env.OPENBOT_VERSION?.trim() || "0.1.0";
 /** The zone cron routines fire in. The server's own clock, so the Routines page can say which one it is. */
 export const TIMEZONE: string = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export const PORT = Number(process.env.OPENBOT_PORT || 8940);
@@ -17,7 +18,7 @@ export function isLoopbackHost(host: string): boolean {
 export function assertSafeBinding(host: string, authEnabled: boolean, allowUnauthenticated = false): void {
   if (isLoopbackHost(host) || authEnabled || allowUnauthenticated) return;
   throw new Error(
-    `Refusing to bind ${host} without OPENBOT_AUTH_TOKEN. Set OPENBOT_AUTH_TOKEN for remote/VPS access, bind 127.0.0.1 for local use, or set OPENBOT_ALLOW_UNAUTHENTICATED=1 to override intentionally.`
+    `Refusing to bind ${host} without an access token. Set OPENBOT_AUTH_TOKEN, or OPENBOT_AUTH_TOKEN_FILE to a file that holds it (docs/deploy-vps.md step 2), for remote/VPS access; bind 127.0.0.1 for local use; or set OPENBOT_ALLOW_UNAUTHENTICATED=1 to override intentionally.`
   );
 }
 
@@ -60,8 +61,22 @@ export const SECRET_PATH = path.join(DATA_DIR, ".secret");
 /**
  * 접근 토큰 (LAN/VPS 노출용). 설정하면 모든 /api와 WS가 Bearer 토큰을 요구한다.
  * 미설정 = 로컬 개방 (기본 바인딩 127.0.0.1이 이미 보호).
+ * 토큰은 OPENBOT_AUTH_TOKEN에서 읽거나 OPENBOT_AUTH_TOKEN_FILE이 가리키는 파일에서 읽는다.
+ * 컨테이너에서는 파일을 데이터 볼륨 안에 두는데, 봇이 실행하는 명령은 그 파일을 읽을 수 없다.
  */
-export const AUTH_TOKEN = process.env.OPENBOT_AUTH_TOKEN?.trim() || "";
+function readAuthToken(): string {
+  const fromEnv = process.env.OPENBOT_AUTH_TOKEN?.trim();
+  if (fromEnv) return fromEnv;
+  const file = process.env.OPENBOT_AUTH_TOKEN_FILE?.trim();
+  if (!file) return "";
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch {
+    console.warn(`[openbot] OPENBOT_AUTH_TOKEN_FILE points at ${file}, which could not be read`);
+    return "";
+  }
+}
+export const AUTH_TOKEN = readAuthToken();
 
 export function ensureDirs(): void {
   for (const dir of [DATA_DIR, COMPUTERS_DIR, SKILLS_DIR, MEDIA_DIR]) {

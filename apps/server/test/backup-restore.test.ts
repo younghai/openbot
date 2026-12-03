@@ -36,11 +36,18 @@ describe("full backup and restore scripts", () => {
       const archive = path.join(tmp, "backup.tar.gz");
       fs.mkdirSync(path.join(srcDir, "computers", "team-1"), { recursive: true });
       fs.mkdirSync(path.join(srcDir, "skills", "custom"), { recursive: true });
+      fs.mkdirSync(path.join(srcDir, "knowledge", "conv-1"), { recursive: true });
+      fs.mkdirSync(path.join(srcDir, "backups"), { recursive: true });
 
       const secret = "test-vault-secret-0123456789abcdef";
       fs.writeFileSync(path.join(srcDir, ".secret"), secret, { mode: 0o600 });
       fs.writeFileSync(path.join(srcDir, "computers", "team-1", "notes.txt"), "hello workspace");
       fs.writeFileSync(path.join(srcDir, "skills", "custom", "SKILL.md"), "# Custom");
+      fs.writeFileSync(path.join(srcDir, "knowledge", "conv-1", "notes.md"), "knowledge source");
+      fs.writeFileSync(path.join(srcDir, "mcp-memory.json"), '{"entities":[]}');
+      // these stay out: an earlier archive, and the access token
+      fs.writeFileSync(path.join(srcDir, "backups", "older.tar.gz"), "not really a tar");
+      fs.writeFileSync(path.join(srcDir, ".auth-token"), "access-token-must-stay-behind", { mode: 0o600 });
 
       const db = new DatabaseSync(path.join(srcDir, "openbot.db"));
       db.exec("PRAGMA journal_mode=WAL; CREATE TABLE credentials (key TEXT PRIMARY KEY, value_enc TEXT NOT NULL);");
@@ -53,7 +60,12 @@ describe("full backup and restore scripts", () => {
       ) as { ok: boolean; includesSecret: boolean; files: string[] };
       expect(bakOut.ok).toBe(true);
       expect(bakOut.includesSecret).toBe(true);
-      expect(bakOut.files).toEqual(expect.arrayContaining(["openbot.db", ".secret", "computers", "skills"]));
+      expect(bakOut.files).toEqual(
+        expect.arrayContaining(["openbot.db", ".secret", "computers", "skills", "knowledge", "mcp-memory.json"])
+      );
+      for (const name of ["backups", ".auth-token", "openbot.db-wal", "openbot.db-shm"]) {
+        expect(bakOut.files).not.toContain(name);
+      }
 
       const resOut = JSON.parse(
         execFileSync(process.execPath, [RESTORE_SCRIPT, "--archive", archive, "--data-dir", dstDir], { encoding: "utf8" })
@@ -74,6 +86,10 @@ describe("full backup and restore scripts", () => {
       rdb.close();
       expect(decryptWithSecret(row.value_enc, restoredSecret)).toBe("sk-roundtrip-secret-value");
       expect(fs.readFileSync(path.join(dstDir, "computers", "team-1", "notes.txt"), "utf8")).toBe("hello workspace");
+      expect(fs.readFileSync(path.join(dstDir, "knowledge", "conv-1", "notes.md"), "utf8")).toBe("knowledge source");
+      expect(fs.readFileSync(path.join(dstDir, "mcp-memory.json"), "utf8")).toBe('{"entities":[]}');
+      expect(fs.existsSync(path.join(dstDir, ".auth-token"))).toBe(false);
+      expect(fs.existsSync(path.join(dstDir, "backups"))).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

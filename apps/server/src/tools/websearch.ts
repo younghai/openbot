@@ -16,6 +16,7 @@
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { VERSION } from "../config.js";
 
 const execFileP = promisify(execFile);
 
@@ -348,7 +349,7 @@ export async function parallelSearch(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "openbot", version: "0.1.0" } },
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "openbot", version: VERSION } },
     }),
     signal: AbortSignal.timeout(15_000),
   });

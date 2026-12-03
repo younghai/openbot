@@ -9,6 +9,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { VERSION } from "./config.js";
 
 export interface McpTool {
   name: string;
@@ -62,7 +63,7 @@ export class McpClient {
     const result = (await this.rpc("initialize", {
       protocolVersion: "2025-03-26",
       capabilities: {},
-      clientInfo: { name: "openbot", version: "0.1.0" },
+      clientInfo: { name: "openbot", version: VERSION },
     })) as { serverInfo?: { name?: string; version?: string } } | undefined;
     await this.rpc("notifications/initialized", undefined, true).catch(() => undefined);
     if (!result) throw new Error("MCP initialize returned no result");
@@ -227,7 +228,7 @@ export class McpStdioClient {
       const result = (await this.rpc("initialize", {
         protocolVersion: "2025-03-26",
         capabilities: {},
-        clientInfo: { name: "openbot", version: "0.1.0" },
+        clientInfo: { name: "openbot", version: VERSION },
       })) as { serverInfo?: { name?: string; version?: string } } | undefined;
       await this.rpc("notifications/initialized", undefined, true).catch(() => undefined);
       if (!result) throw new Error("MCP stdio initialize returned no result");

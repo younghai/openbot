@@ -180,7 +180,7 @@ let alphaId = "", alphaConv = "";
   record("terminal tool loop", s.status === "done" && toolMsg && result?.exitCode === 0, `stdout="${result?.stdout?.trim().slice(0, 50)}" exit=${result?.exitCode}`);
 }
 
-// 3a-py. python interpreter: session state persists across messages (sandbox-exec confined)
+// 3a-py. python interpreter: session state persists across messages (runs confined, like terminal.exec)
 {
   const r = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "PyBot", emoji: "🐍" }) });
   const pyConv = r.body.conversationId as string;
@@ -680,24 +680,28 @@ let fixProviderId = "";
     `boundary=${Boolean(result?._contentBoundary)} flagged=${result?._injectionFlagged} why=${(result?._injectionWhy ?? []).join("|").slice(0, 60)}`);
 }
 
-// 17r. terminal read confinement: vault secret unreadable under sandbox-exec
+// 17r. read confinement (sandbox-exec on macOS, Landlock on Linux): a command cannot read the
+// vault key, the database or the access token file, wherever the server runs
 {
+  // The key file exists only once a credential is stored. Store one, so a refusal cannot pass for a missing file.
+  await api("/api/settings/credentials", { method: "PUT", body: JSON.stringify({ key: "SANDBOX_PROBE_KEY", value: "probe" }) });
+  const key = fs.readFileSync(path.join(dataDir, ".secret"), "utf8").trim();
+  const token = "openbot-matrix-token-sentinel";
+  fs.writeFileSync(path.join(dataDir, ".auth-token"), token + "\n", { mode: 0o600 });
   const g = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "Sandboxy", emoji: "🛡" }) });
   const s = await send(g.body.conversationId, "sandbox test");
   const msgs = await messagesOf(g.body.conversationId);
   const toolMsg = msgs.reverse().find((m) => m.role === "tool" && m.tool_name === "terminal.exec");
   const result = toolMsg ? JSON.parse(toolMsg.tool_result) : null;
-  const denied = result?.exitCode !== 0 || /sandbox|Operation not permitted|not permitted/i.test(String(result?.stderr ?? ""));
-  const leaked = String(result?.stdout ?? "").includes("v1:");
-  if (process.platform === "darwin") {
-    record("terminal read confinement (sandbox-exec)",
-      s.status === "done" && denied && !leaked,
-      `exit=${result?.exitCode} denied=${denied} leaked=${leaked} stderr="${String(result?.stderr ?? "").slice(0, 60)}"`);
-  } else {
-    record("terminal read confinement (sandbox-exec, macOS only)",
-      s.status === "done" && Boolean(toolMsg),
-      `platform=${process.platform} (Seatbelt unavailable; terminal exit=${result?.exitCode})`);
-  }
+  const stdout = String(result?.stdout ?? "");
+  const stderr = String(result?.stderr ?? "");
+  const leaked = stdout.includes(key) || stdout.includes("SQLite format 3") || stdout.includes(token);
+  const refused = /not permitted|permission denied/i.test(stderr);
+  const local = ((await api("/api/computer-providers")).body as { local?: { detail?: string } }).local;
+  const by = /read-confined: ([a-zA-Z-]+)/.exec(String(local?.detail ?? ""))?.[1] ?? "nothing";
+  record("terminal read confinement (vault key, database, access token file)",
+    s.status === "done" && refused && !leaked && by !== "nothing",
+    `by=${by} exit=${result?.exitCode} leaked=${leaked} stderr="${stderr.slice(0, 70)}"`);
 }
 
 // 17s. telegram user allowlist: strangers refused, allowed user works

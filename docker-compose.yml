@@ -4,8 +4,13 @@ services:
       context: .
       args:
         INSTALL_PLAYWRIGHT: ${INSTALL_PLAYWRIGHT:-0}
+    # `docker compose build` tags the image here. `OPENBOT_IMAGE=ghcr.io/younghai/openbot:0.1.0
+    # docker compose pull` runs a published one instead.
+    image: ${OPENBOT_IMAGE:-openbot:local}
     container_name: openbot
     restart: unless-stopped
+    # docker-init as PID 1 reaps what a bot's commands leave behind and forwards SIGTERM to the server
+    init: true
     ports:
       - "${OPENBOT_BIND_IP:-127.0.0.1}:${OPENBOT_PORT:-8940}:8940"
     volumes:
@@ -17,12 +22,32 @@ services:
       - OPENBOT_WEB_DIST=/app/web-dist
       # The zone cron routines fire in. A node image's clock is UTC, so "9시" would run at nine UTC.
       - TZ=${TZ:-Asia/Seoul}
-      # Required for non-loopback binds (refuses to start without it)
-      - OPENBOT_AUTH_TOKEN=${OPENBOT_AUTH_TOKEN:?Set OPENBOT_AUTH_TOKEN in .env before starting}
-      # Optional: pin encryption key via env instead of /data/.secret
+      # The access token is read from a file inside the data volume, where no command a bot runs can
+      # read it. docs/deploy-vps.md step 2 creates the file. OPENBOT_AUTH_TOKEN in .env still works.
+      - OPENBOT_AUTH_TOKEN_FILE=/data/.auth-token
+      - OPENBOT_AUTH_TOKEN=${OPENBOT_AUTH_TOKEN:-}
+      # Leave OPENBOT_SECRET unset in a container: the key then lives in /data/.secret, which confined
+      # commands cannot read and `docker compose run --rm backup` takes along.
       - OPENBOT_SECRET=${OPENBOT_SECRET:-}
       - OPENBOT_TRUST_PROXY=${OPENBOT_TRUST_PROXY:-0}
       - OPENBOT_ALLOWED_ORIGINS=${OPENBOT_ALLOWED_ORIGINS:-}
+      - OPENBOT_OLLAMA_BASE=${OPENBOT_OLLAMA_BASE:-}
+      - OPENBOT_SEARCH_PROVIDER=${OPENBOT_SEARCH_PROVIDER:-}
+      - PARALLEL_API_KEY=${PARALLEL_API_KEY:-}
+    # Memory limit for the whole container, 0 for none. A bot loading a large file can otherwise take
+    # a small VPS down with it.
+    mem_limit: ${OPENBOT_MEMORY_LIMIT:-0}
+    # Nothing in the container needs a capability or a setuid binary
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Ten-megabyte log files, three of them: a chatty bot cannot fill the disk
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Channel tokens (TELEGRAM_BOT_TOKEN, DISCORD_BOT_TOKEN, SLACK_BOT_TOKEN, SMTP_*)
     # are stored encrypted in SQLite via the Settings UI or PUT /api/settings/credentials.
     healthcheck:
@@ -31,6 +56,18 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  # `docker compose run --rm backup` writes /data/backups/openbot-full-<time>.tar.gz inside the volume.
+  # `docker compose cp openbot:/data/backups/<file> .` takes it off the server. Restore with the same
+  # service and another script: `docker compose run --rm backup scripts/restore.mjs --archive <file> --data-dir /data --force`
+  backup:
+    profiles: ["tools"]
+    image: ${OPENBOT_IMAGE:-openbot:local}
+    build: .
+    entrypoint: ["node"]
+    command: ["scripts/backup.mjs", "--data-dir", "/data"]
+    volumes:
+      - openbot-data:/data
 
 volumes:
   openbot-data:

@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { Hono } from "hono";
 import { db, uid, now } from "../db.js";
-import { DATA_DIR, MEDIA_DIR, TIMEZONE } from "../config.js";
+import { DATA_DIR, MEDIA_DIR, TIMEZONE, VERSION } from "../config.js";
 import { providerStatus, providers as computerProviders } from "../computers/index.js";
 import { listJobs } from "../queue.js";
 import { listSkills } from "../tools/core.js";
@@ -13,7 +13,7 @@ import { listNotifications, markAllRead } from "../notifications.js";
 
 export const platformRouter = new Hono();
 
-platformRouter.get("/health", (c) => c.json({ ok: true, version: "0.1.0" }));
+platformRouter.get("/health", (c) => c.json({ ok: true, version: VERSION }));
 
 platformRouter.get("/bootstrap", async (c) => {
   const bots = db.prepare("SELECT * FROM bots ORDER BY created_at").all();

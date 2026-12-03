@@ -81,12 +81,13 @@ try {
     hasSecret = true;
   }
 
-  for (const sub of ["computers", "skills", "memory", "media"]) {
-    const src = path.join(stage, sub);
-    if (!fs.existsSync(src)) continue;
-    const dest = path.join(dataDir, sub);
+  // Each archived entry replaces its counterpart whole. `backups` is never touched: the archive
+  // being restored often sits in it.
+  for (const name of fs.readdirSync(stage).sort()) {
+    if (name === "openbot.db" || name === ".secret" || name === "backups") continue;
+    const dest = path.join(dataDir, name);
     fs.rmSync(dest, { recursive: true, force: true });
-    fs.cpSync(src, dest, { recursive: true });
+    fs.cpSync(path.join(stage, name), dest, { recursive: true });
   }
 
   console.log(JSON.stringify({ ok: true, dataDir, integrityCheck, hasSecret }));

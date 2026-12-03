@@ -482,7 +482,7 @@ class MockProvider implements ModelProvider {
       return { message: { role: "assistant", content: big }, model: "mock-1" };
     }
     if (/sandbox test|샌드박스/.test(text)) {
-      push("terminal.exec", { command: 'cat "$OPENBOT_DATA_DIR/.secret"' });
+      push("terminal.exec", { command: 'cat "$OPENBOT_DATA_DIR/.secret"; head -c 15 "$OPENBOT_DATA_DIR/openbot.db"; cat "$OPENBOT_DATA_DIR/.auth-token"' });
     }
     if (/desktop apps|데스크톱 앱/.test(text)) {
       push("desktop.list_apps", {});

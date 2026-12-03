@@ -1,0 +1,83 @@
+name: Release image
+
+# A pushed tag `v*` publishes ghcr.io/<owner>/openbot:<tag> and :latest for linux/amd64 and
+# linux/arm64. A manual run builds the same two architectures, starts the arm64 image under an
+# emulator, and publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build amd64 + arm64, push on a tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        # A manual run needs no write access to anything
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Version from the tag
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Build both architectures, push them when a tag was pushed
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            OPENBOT_VERSION=${{ steps.ver.outputs.version }}
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ steps.ver.outputs.version }}
+            ghcr.io/${{ github.repository }}:latest
+          outputs: ${{ github.event_name == 'push' && 'type=registry' || 'type=cacheonly' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build the arm64 image into the daemon (manual run only)
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          build-args: |
+            OPENBOT_VERSION=${{ steps.ver.outputs.version }}
+          tags: openbot:arm64-check
+          load: true
+          cache-from: type=gha
+      - name: The arm64 server answers and confines commands with Landlock (manual run only)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          docker volume create openbot-arm64-data >/dev/null
+          docker run --rm --platform linux/arm64 -v openbot-arm64-data:/data --entrypoint node openbot:arm64-check -e '
+            const fs = require("fs"), crypto = require("crypto"), file = "/data/.auth-token";
+            if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(24).toString("hex") + "\n", { mode: 0o600 });
+          '
+          docker run -d --platform linux/arm64 --name openbot-arm64 -v openbot-arm64-data:/data \
+            -e OPENBOT_HOST=0.0.0.0 -p 18941:8940 openbot:arm64-check
+          trap 'docker logs openbot-arm64 || true; docker rm -f openbot-arm64 >/dev/null 2>&1 || true; docker volume rm openbot-arm64-data >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:18941/api/health; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18941/api/health
+          echo
+          echo "arch: $(docker exec openbot-arm64 uname -m)"
+          echo "landlock abi: $(docker exec openbot-arm64 python3 sandbox/landlock-exec.py --probe)"

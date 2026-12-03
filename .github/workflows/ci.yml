@@ -35,122 +35,99 @@ jobs:
       - run: pnpm test:ui
 
   docker-smoke:
-    name: Docker build and container smoke test
+    name: Docker image, compose stack, read confinement
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Build production container image
-        run: docker build -t openbot:ci .
-      - name: Landlock availability probe (report only)
-        run: |
-          mkdir -p ci-probe
-          cat > ci-probe/landlock_probe.py <<'PY'
-          import ctypes, os
-          libc = ctypes.CDLL(None, use_errno=True)
-          libc.syscall.restype = ctypes.c_long
-          abi = libc.syscall(ctypes.c_long(444), None, ctypes.c_size_t(0), ctypes.c_uint32(1))
-          print("landlock abi", abi, "errno", ctypes.get_errno())
-          if abi < 1:
-              raise SystemExit(0)
-          class Attr(ctypes.Structure):
-              _fields_ = [("handled_access_fs", ctypes.c_uint64)]
-          attr = Attr(1 << 2)
-          fd = libc.syscall(ctypes.c_long(444), ctypes.byref(attr), ctypes.c_size_t(ctypes.sizeof(attr)), ctypes.c_uint32(0))
-          print("ruleset fd", fd, "errno", ctypes.get_errno())
-          class PathBeneath(ctypes.Structure):
-              _pack_ = 1
-              _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
-          etc_fd = os.open("/etc", os.O_PATH | os.O_CLOEXEC)
-          rule = PathBeneath((1 << 2) | (1 << 3), etc_fd)
-          added = libc.syscall(ctypes.c_long(445), ctypes.c_int(fd), ctypes.c_int(1), ctypes.byref(rule), ctypes.c_uint32(0))
-          print("add rule", added, "errno", ctypes.get_errno())
-          print("no_new_privs", libc.prctl(ctypes.c_int(38), ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0)), "errno", ctypes.get_errno())
-          print("restrict", libc.syscall(ctypes.c_long(446), ctypes.c_int(fd), ctypes.c_uint32(0)), "errno", ctypes.get_errno())
-          for path, mode in (("/etc/hostname", "rb"), ("/data/probe", "wb"), ("/dev/null", "wb"), ("/proc/self/cmdline", "rb")):
-              try:
-                  open(path, mode).close()
-                  print(path, "OPEN OK")
-              except OSError as err:
-                  print(path, "DENIED", err.errno, err.strerror)
-          PY
-          docker run --rm -v "$PWD/ci-probe:/probe:ro" openbot:ci python3 /probe/landlock_probe.py
-      - name: Refuse unauthenticated public bind
+        run: docker build -t openbot:local .
+      - name: Refuse to bind in public without an access token
         run: |
           set +e
-          OUT=$(docker run --rm openbot:ci 2>&1)
+          OUT=$(docker run --rm openbot:local 2>&1)
           CODE=$?
           set -e
           echo "$OUT"
           test "$CODE" -ne 0
-          echo "$OUT" | grep -q "OPENBOT_AUTH_TOKEN"
-      - name: Start container and verify HTTP, auth, web UI, tools, and SIGTERM shutdown
+          grep -q "OPENBOT_AUTH_TOKEN" <<<"$OUT"
+      - name: docker compose up, then verify auth, web UI, read confinement, backup, restore and SIGTERM
         run: |
           set -euo pipefail
           # No `cmd | grep -q` below: under pipefail the writer dies of SIGPIPE (exit 141) when grep
           # quits first. Measured on 2026-12-03, on a run where the server took seven seconds to listen.
-          TOKEN="ci-smoke-token-12345678"
-          docker run -d --name openbot-ci \
-            -e OPENBOT_AUTH_TOKEN="$TOKEN" \
-            -e OPENBOT_SECRET="ci-smoke-secret-1234567890abcdef" \
-            -e TZ=Asia/Seoul \
-            -p 18940:8940 \
-            openbot:ci
-          trap 'docker logs openbot-ci || true; docker rm -f openbot-ci >/dev/null 2>&1 || true' EXIT
+          export OPENBOT_PORT=18940
+          API=http://127.0.0.1:18940
+          trap 'docker compose logs --no-color openbot || true; docker compose down -v >/dev/null 2>&1 || true' EXIT
 
-          # Non-root runtime user and Python availability
-          UID_VAL=$(docker exec openbot-ci id -u)
+          # docs/deploy-vps.md step 2, run as written: the access token is a file inside the data volume
+          TOKEN=$(docker compose run --rm --entrypoint node openbot -e '
+            const fs = require("fs"), crypto = require("crypto"), file = "/data/.auth-token";
+            if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(24).toString("hex") + "\n", { mode: 0o600 });
+            process.stdout.write(fs.readFileSync(file, "utf8").trim());
+          ' 2>token.err) || { cat token.err; exit 1; }
+          test "${#TOKEN}" = "48"
+          docker compose up -d --no-build 2>up.err || { cat up.err; exit 1; }
+
+          # Non-root runtime user, Python, and the Landlock wrapper inside the image
+          UID_VAL=$(docker compose exec -T openbot id -u)
           test "$UID_VAL" != "0"
-          docker exec openbot-ci python3 --version
+          docker compose exec -T openbot python3 --version
+          docker compose exec -T openbot python3 sandbox/landlock-exec.py --probe
 
           # Health probe (unauthenticated)
           for i in $(seq 1 30); do
-            if curl -fsS -o /dev/null http://127.0.0.1:18940/api/health 2>/dev/null; then
+            if curl -fsS -o /dev/null "$API/api/health" 2>/dev/null; then
               break
             fi
             sleep 1
           done
-          test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:18940/api/health)" = "200"
+          test "$(curl -fsS -o /dev/null -w '%{http_code}' "$API/api/health")" = "200"
+          grep -q "\"version\":\"0.1.0\"" <<<"$(curl -fsS "$API/api/health")"
 
           # Web UI served with security headers
-          HEADERS=$(curl -fsSI http://127.0.0.1:18940/)
-          echo "$HEADERS" | grep -qi "x-content-type-options: nosniff"
-          echo "$HEADERS" | grep -qi "x-frame-options: DENY"
-          INDEX=$(curl -fsS http://127.0.0.1:18940/)
+          HEADERS=$(curl -fsSI "$API/")
+          grep -qi "x-content-type-options: nosniff" <<<"$HEADERS"
+          grep -qi "x-frame-options: DENY" <<<"$HEADERS"
+          INDEX=$(curl -fsS "$API/")
           grep -qi 'id="root"' <<<"$INDEX"
 
-          # Auth enforcement: no token -> 401, query token on general API -> 401, Bearer -> 200
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18940/api/bootstrap)" = "401"
-          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18940/api/bootstrap?token=$TOKEN")" = "401"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18940/api/bootstrap)" = "200"
+          # Auth enforcement: no token -> 401, query token on general API -> 401, Bearer -> 200.
+          # The token came from the file, and it is in no process's environment.
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$API/api/bootstrap")" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$API/api/bootstrap?token=$TOKEN")" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$API/api/bootstrap")" = "200"
+          ENVIRON=$(docker compose exec -T openbot sh -c 'for p in /proc/[0-9]*/environ; do tr "\\0" "\\n" < "$p"; done')
+          test -n "$ENVIRON"
+          ! grep -q "$TOKEN" <<<"$ENVIRON"
+
+          # The hardening keys of the compose file reached the container
+          HARDENING=$(docker inspect openbot --format '{{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.LogConfig.Config}}')
+          echo "container hardening: $HARDENING"
+          grep -q "ALL" <<<"$HARDENING"
+          grep -q "no-new-privileges" <<<"$HARDENING"
+          grep -q "max-size=10m" <<<"$HARDENING"
 
           # Routines fire by the server's clock: the TZ the container is given is the one it reports
-          BOOT=$(curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18940/api/bootstrap)
+          BOOT=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/api/bootstrap")
           grep -q '"timezone":"Asia/Seoul"' <<<"$BOOT"
 
-          # Verify terminal.exec executes on Linux container via built-in mock provider
-          curl -fsS -X POST http://127.0.0.1:18940/api/tool-policies/presets/workshop/apply \
-            -H "Authorization: Bearer $TOKEN" >/dev/null
-          BOT_JSON=$(curl -fsS -X POST http://127.0.0.1:18940/api/bots \
-            -H "Authorization: Bearer $TOKEN" \
-            -H 'content-type: application/json' \
-            -d '{"name":"DockerSmoke","emoji":"🐳"}')
-          CONV_ID=$(echo "$BOT_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.conversationId);')
-          curl -fsS -X POST "http://127.0.0.1:18940/api/conversations/$CONV_ID/messages" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H 'content-type: application/json' \
-            -d '{"content":"terminal 로 date 실행해줘"}' >/dev/null
+          # Verify terminal.exec executes on Linux via built-in mock provider, confined
+          curl -fsS -X POST "$API/api/tool-policies/presets/workshop/apply" -H "Authorization: Bearer $TOKEN" >/dev/null
+          BOT_JSON=$(curl -fsS -X POST "$API/api/bots" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"name":"DockerSmoke","emoji":"🐳"}')
+          CONV_ID=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).conversationId);' <<<"$BOT_JSON")
+          curl -fsS -X POST "$API/api/conversations/$CONV_ID/messages" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"content":"terminal 로 date 실행해줘"}' >/dev/null
           OK=0
           for i in $(seq 1 30); do
-            MSGS=$(curl -fsS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:18940/api/conversations/$CONV_ID/messages")
-            if echo "$MSGS" | node -e '
-              const body = JSON.parse(require("fs").readFileSync(0,"utf8"));
+            MSGS=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/api/conversations/$CONV_ID/messages")
+            if node -e '
+              const body = JSON.parse(require("fs").readFileSync(0, "utf8"));
               const msgs = Array.isArray(body) ? body : (body.messages ?? []);
               const hit = msgs.find((m) => m.role === "tool" && m.tool_name === "terminal.exec");
               if (!hit) process.exit(1);
               const res = JSON.parse(hit.tool_result || "{}");
               process.exit(res.exitCode === 0 && String(res.stdout || "").includes("hello from mock bot") ? 0 : 1);
-            '; then
+            ' <<<"$MSGS"; then
               OK=1
               break
             fi
@@ -158,16 +135,109 @@ jobs:
           done
           test "$OK" = "1"
 
-          # Full backup and restore run inside the container: the scripts ship in the image
-          BACKED_UP=$(docker exec openbot-ci node scripts/backup.mjs --data-dir /data --out /data/backups/ci.tar.gz)
-          grep -q '"ok":true' <<<"$BACKED_UP"
-          ARCHIVE=$(docker exec openbot-ci tar -tzf /data/backups/ci.tar.gz)
+          # Read confinement. A stored credential makes the key file exist. The mock's probe command then
+          # tries to read the key, the database and the token file, and must come away with none of them.
+          curl -fsS -X PUT "$API/api/settings/credentials" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"key":"SANDBOX_PROBE_KEY","value":"probe"}' >/dev/null
+          KEY=$(docker compose exec -T openbot cat /data/.secret)
+          PROVIDERS=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/api/computer-providers")
+          grep -q "read-confined: Landlock ABI" <<<"$PROVIDERS"
+          curl -fsS -X POST "$API/api/conversations/$CONV_ID/messages" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"content":"sandbox test"}' >/dev/null
+          RESULT=""
+          for i in $(seq 1 30); do
+            RESULT=""
+            if MSGS=$(curl -fsS -H "Authorization: Bearer $TOKEN" "$API/api/conversations/$CONV_ID/messages"); then
+              if RESULT=$(node -e '
+                const body = JSON.parse(require("fs").readFileSync(0, "utf8"));
+                const msgs = Array.isArray(body) ? body : (body.messages ?? []);
+                const hits = msgs.filter((m) => m.role === "tool" && m.tool_name === "terminal.exec");
+                if (hits.length < 2) process.exit(3);
+                const res = JSON.parse(hits.at(-1).tool_result || "{}");
+                process.stdout.write(JSON.stringify({ exitCode: res.exitCode, stdout: String(res.stdout ?? ""), stderr: String(res.stderr ?? "") }));
+              ' <<<"$MSGS"); then
+                break
+              fi
+            fi
+            sleep 1
+          done
+          echo "confinement probe: $RESULT"
+          node -e '
+            const r = JSON.parse(process.argv[1]), key = process.argv[2], token = process.argv[3];
+            const leaked = [key, token, "SQLite format 3"].some((s) => r.stdout.includes(s));
+            const refused = /not permitted|permission denied/i.test(r.stderr);
+            process.exit(leaked || !refused ? 1 : 0);
+          ' "$RESULT" "$KEY" "$TOKEN"
+
+          # The wrapper by hand, with rules shaped like the server's own: what is listed works, the rest
+          # is refused. Git and pip are not in the image; those two lines only report.
+          RULES='{"roExec":["/usr","/usr/local","/bin","/sbin","/lib","/lib64","/etc"],"ro":["/proc/cpuinfo","/proc/meminfo","/proc/stat","/proc/loadavg"],"list":["/home/node"],"rw":["/tmp","/dev","/home/node"]}'
+          confined() { docker compose exec -T openbot python3 sandbox/landlock-exec.py "$RULES" -- bash -lc "$1"; }
+          confined 'echo "wrapper: node $(node -v), npm $(npm --version), $(python3 -c "import os; print(os.cpu_count())") cores"'
+          confined 'python3 -c "import ssl, sqlite3; print(ssl.OPENSSL_VERSION, sqlite3.sqlite_version)"'
+          confined 'python3 -m pip --version || echo "pip: not installed"'
+          confined 'git --version || echo "git: not installed"'
+          confined 'echo written > "$HOME/allowed.txt" && cat "$HOME/allowed.txt"'
+          set +e
+          OUT=$(confined 'cat /data/.secret && cat /proc/1/environ && echo leaked-marker' 2>&1)
+          CODE=$?
+          set -e
+          echo "read refusal: exit=$CODE $OUT"
+          test "$CODE" -ne "0"
+          ! grep -q "leaked-marker\|$KEY" <<<"$OUT"
+          set +e
+          OUT=$(confined 'echo x > /data/probe-write && echo reached-marker' 2>&1)
+          CODE=$?
+          set -e
+          echo "write refusal: exit=$CODE $OUT"
+          test "$CODE" -ne "0"
+          ! grep -q "reached-marker" <<<"$OUT"
+          docker compose exec -T openbot test ! -e /data/probe-write
+
+          # Full backup through the compose service, copied off the container the way an operator would
+          docker compose run --rm backup
+          NAME=$(docker compose exec -T openbot sh -c 'ls /data/backups | head -n 1')
+          test -n "$NAME"
+          docker compose cp "openbot:/data/backups/$NAME" ci-backup.tar.gz
+          ARCHIVE=$(tar -tzf ci-backup.tar.gz)
           grep -qx 'openbot.db' <<<"$ARCHIVE"
-          RESTORED=$(docker exec openbot-ci node scripts/restore.mjs --archive /data/backups/ci.tar.gz --data-dir /tmp/restored)
+          grep -qx '.secret' <<<"$ARCHIVE"
+          RESTORED=$(docker compose run --rm backup scripts/restore.mjs --archive "/data/backups/$NAME" --data-dir /tmp/restored)
           grep -q '"integrityCheck":"ok"' <<<"$RESTORED"
 
-          # Graceful shutdown via SIGTERM must exit 0 cleanly
-          docker stop -t 5 openbot-ci
-          EXIT_CODE=$(docker inspect openbot-ci --format '{{.State.ExitCode}}')
+          # The compose healthcheck turns healthy once the server answers
+          for i in $(seq 1 24); do
+            STATUS=$(docker inspect openbot --format '{{.State.Health.Status}}')
+            [ "$STATUS" = "healthy" ] && break
+            [ "$STATUS" = "unhealthy" ] && break
+            sleep 5
+          done
+          echo "health: $STATUS"
+          test "$STATUS" = "healthy"
+
+          # Graceful shutdown via SIGTERM must exit 0 cleanly (docker-init forwards the signal)
+          docker compose stop -t 5 openbot
+          EXIT_CODE=$(docker inspect openbot --format '{{.State.ExitCode}}')
           echo "Container exit code after SIGTERM: $EXIT_CODE"
           test "$EXIT_CODE" = "0"
+
+  browser-image:
+    name: Browser image (INSTALL_PLAYWRIGHT=1) launches Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image with Chromium
+        run: docker build --build-arg INSTALL_PLAYWRIGHT=1 -t openbot:browser .
+      - name: Launch Chromium inside the container, as the node user
+        run: |
+          set -euo pipefail
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges:true openbot:browser node --input-type=module -e '
+            import { chromium } from "playwright";
+            const browser = await chromium.launch({ headless: true });
+            const version = browser.version();
+            const page = await browser.newPage();
+            await page.setContent("<title>browser image ok</title>");
+            const title = await page.title();
+            await browser.close();
+            if (title !== "browser image ok") throw new Error("unexpected title: " + title);
+            console.log("chromium " + version + " launched, page title: " + title);
+          '

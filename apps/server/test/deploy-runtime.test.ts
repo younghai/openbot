@@ -2,8 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { assertSafeBinding, isLoopbackHost, resolveWebDist } from "../src/config.js";
-import { localProvider, resolveShell, sanitizedChildEnv } from "../src/computers/local.js";
+import { assertSafeBinding, DATA_DIR, isLoopbackHost, resolveWebDist } from "../src/config.js";
+import { confinedArgv, confinementKind, landlockRules, localProvider, PROC_READ, resolveShell, sanitizedChildEnv } from "../src/computers/local.js";
 
 describe("deployment binding and static resolution", () => {
   it("recognizes loopback hosts and refuses unauthenticated non-loopback binds", () => {
@@ -68,6 +68,69 @@ describe("Linux shell fallback and child env scrubbing", () => {
     } finally {
       if (prev === undefined) delete process.env.OPENBOT_AUTH_TOKEN;
       else process.env.OPENBOT_AUTH_TOKEN = prev;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("read confinement of commands", () => {
+  it("lists nothing under the data directory on Linux but the command's own workspace", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-rules-"));
+    const home = path.join(base, "home");
+    const workspace = path.join(base, "data", "computers", "team-1", "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.mkdirSync(home);
+    try {
+      const rules = landlockRules(workspace, home);
+      const listed = [...rules.roExec, ...rules.ro, ...rules.list, ...rules.rw];
+      expect(listed.filter((p) => p.startsWith(base + "/")).sort()).toEqual([workspace, home].sort());
+      expect(rules.list).toEqual([home]);
+      expect(rules.roExec).toContain("/usr/local");
+      // no file of another process is readable: only the kernel's own counters are listed under /proc
+      expect(listed.filter((p) => p.startsWith("/proc/")).every((p) => PROC_READ.includes(p))).toBe(true);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("wraps a command in whatever confines this host", () => {
+    const kind = confinementKind();
+    const argv = confinedArgv(["/bin/echo", "x"], "/tmp/ws");
+    if (!kind) {
+      expect(argv).toEqual(["/bin/echo", "x"]);
+      return;
+    }
+    expect(argv.slice(-2)).toEqual(["/bin/echo", "x"]);
+    if (kind.kind === "seatbelt") {
+      expect(argv.slice(0, 3)).toEqual(["/usr/bin/sandbox-exec", "-f", kind.profile]);
+      return;
+    }
+    expect(argv[0]).toMatch(/python3$/);
+    expect(argv[1]).toMatch(/landlock-exec\.py$/);
+    expect(JSON.parse(argv[2]).rw).toContain("/tmp/ws");
+    expect(argv[3]).toBe("--");
+  });
+
+  it("keeps the vault key, the database and the access token file unreadable to a command", async () => {
+    const kind = confinementKind();
+    if (!kind) return; // nothing confines this host; the matrix check reports that by name
+    const sentinels: [string, string][] = [
+      [".secret", "vault-key-sentinel-7f31"],
+      ["openbot.db", "SQLite format 3\0database-sentinel-7f31"],
+      [".auth-token", "access-token-sentinel-7f31"],
+    ];
+    for (const [name, content] of sentinels) fs.writeFileSync(path.join(DATA_DIR, name), content, { mode: 0o600 });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-confine-"));
+    try {
+      const probe = sentinels.map(([name]) => `cat "${path.join(DATA_DIR, name)}"`).join("; ");
+      const outside = await localProvider.run({}, dir, probe, 5000);
+      expect(outside.stdout).toBe("");
+      expect(outside.exitCode).not.toBe(0);
+      expect(outside.stderr).toMatch(/not permitted|permission denied/i);
+      // the workspace itself stays writable, which is the point of the whole arrangement
+      const inside = await localProvider.run({}, dir, "echo kept > note.txt && cat note.txt", 5000);
+      expect(inside).toMatchObject({ exitCode: 0, stdout: "kept\n" });
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

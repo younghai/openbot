@@ -6,6 +6,7 @@ import { enqueueFromHttp } from "./chat.js";
 import { db } from "./db.js";
 import { wsTokenOk } from "./auth.js";
 import { originAllowed } from "./origin.js";
+import { VERSION } from "./config.js";
 
 export function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
   // A browser page on another site can open this socket — there is no same-origin rule for
@@ -27,7 +28,7 @@ const wss = new WebSocketServer({ noServer: true });
 wss.on("connection", (ws: WebSocket) => {
   const send = (event: Record<string, unknown>) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(event));
   addSender(send);
-  ws.send(JSON.stringify({ type: "hello", version: "0.1.0" }));
+  ws.send(JSON.stringify({ type: "hello", version: VERSION }));
   ws.on("message", async (data) => {
     let msg: Record<string, unknown>;
     try {

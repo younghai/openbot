@@ -51,7 +51,9 @@ def main():
     abi = libc.syscall(num(CREATE_RULESET), None, size(0), u32(1))
     if args == ["--probe"]:
         if abi < 1:
-            print("unsupported")
+            # why, in words: an old kernel says "Function not implemented", a runtime that blocks
+            # the call says "Operation not permitted"
+            print(f"unsupported ({os.strerror(ctypes.get_errno())})")
             return 1
         print(abi)
         return 0

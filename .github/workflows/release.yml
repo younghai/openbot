@@ -59,7 +59,9 @@ jobs:
           tags: openbot:arm64-check
           load: true
           cache-from: type=gha
-      - name: The arm64 server answers and confines commands with Landlock (manual run only)
+      # The emulator translates guest syscalls to host ones and may not know Landlock's, so the
+      # probe line is reported here, not asserted on. What is asserted: the arm64 image boots and answers.
+      - name: The arm64 server answers under the emulator (manual run only)
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail

@@ -69,7 +69,7 @@ jobs:
             if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(24).toString("hex") + "\n", { mode: 0o600 });
           '
           docker run -d --platform linux/arm64 --name openbot-arm64 -v openbot-arm64-data:/data \
-            -e OPENBOT_HOST=0.0.0.0 -p 18941:8940 openbot:arm64-check
+            -e OPENBOT_HOST=0.0.0.0 -e OPENBOT_AUTH_TOKEN_FILE=/data/.auth-token -p 18941:8940 openbot:arm64-check
           trap 'docker logs openbot-arm64 || true; docker rm -f openbot-arm64 >/dev/null 2>&1 || true; docker volume rm openbot-arm64-data >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 60); do
             if curl -fsS -o /dev/null http://127.0.0.1:18941/api/health; then

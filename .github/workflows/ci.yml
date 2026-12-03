@@ -87,6 +87,8 @@ jobs:
       - name: Start container and verify HTTP, auth, web UI, tools, and SIGTERM shutdown
         run: |
           set -euo pipefail
+          # No `cmd | grep -q` below: under pipefail the writer dies of SIGPIPE (exit 141) when grep
+          # quits first. Measured on 2026-12-03, on a run where the server took seven seconds to listen.
           TOKEN="ci-smoke-token-12345678"
           docker run -d --name openbot-ci \
             -e OPENBOT_AUTH_TOKEN="$TOKEN" \
@@ -103,18 +105,19 @@ jobs:
 
           # Health probe (unauthenticated)
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18940/api/health | grep -q '"ok":true'; then
+            if curl -fsS -o /dev/null http://127.0.0.1:18940/api/health 2>/dev/null; then
               break
             fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:18940/api/health | grep -q '"ok":true'
+          test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:18940/api/health)" = "200"
 
           # Web UI served with security headers
           HEADERS=$(curl -fsSI http://127.0.0.1:18940/)
           echo "$HEADERS" | grep -qi "x-content-type-options: nosniff"
           echo "$HEADERS" | grep -qi "x-frame-options: DENY"
-          curl -fsS http://127.0.0.1:18940/ | grep -qi 'id="root"'
+          INDEX=$(curl -fsS http://127.0.0.1:18940/)
+          grep -qi 'id="root"' <<<"$INDEX"
 
           # Auth enforcement: no token -> 401, query token on general API -> 401, Bearer -> 200
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18940/api/bootstrap)" = "401"
@@ -122,7 +125,8 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18940/api/bootstrap)" = "200"
 
           # Routines fire by the server's clock: the TZ the container is given is the one it reports
-          curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18940/api/bootstrap | grep -q '"timezone":"Asia/Seoul"'
+          BOOT=$(curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18940/api/bootstrap)
+          grep -q '"timezone":"Asia/Seoul"' <<<"$BOOT"
 
           # Verify terminal.exec executes on Linux container via built-in mock provider
           curl -fsS -X POST http://127.0.0.1:18940/api/tool-policies/presets/workshop/apply \
@@ -155,9 +159,12 @@ jobs:
           test "$OK" = "1"
 
           # Full backup and restore run inside the container: the scripts ship in the image
-          docker exec openbot-ci node scripts/backup.mjs --data-dir /data --out /data/backups/ci.tar.gz | grep -q '"ok":true'
-          docker exec openbot-ci tar -tzf /data/backups/ci.tar.gz | grep -qx 'openbot.db'
-          docker exec openbot-ci node scripts/restore.mjs --archive /data/backups/ci.tar.gz --data-dir /tmp/restored | grep -q '"integrityCheck":"ok"'
+          BACKED_UP=$(docker exec openbot-ci node scripts/backup.mjs --data-dir /data --out /data/backups/ci.tar.gz)
+          grep -q '"ok":true' <<<"$BACKED_UP"
+          ARCHIVE=$(docker exec openbot-ci tar -tzf /data/backups/ci.tar.gz)
+          grep -qx 'openbot.db' <<<"$ARCHIVE"
+          RESTORED=$(docker exec openbot-ci node scripts/restore.mjs --archive /data/backups/ci.tar.gz --data-dir /tmp/restored)
+          grep -q '"integrityCheck":"ok"' <<<"$RESTORED"
 
           # Graceful shutdown via SIGTERM must exit 0 cleanly
           docker stop -t 5 openbot-ci

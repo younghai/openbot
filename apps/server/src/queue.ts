@@ -39,7 +39,13 @@ export async function kickQueue(): Promise<void> {
   for (const job of pending) {
     if (inFlight.has(job.bot_id)) continue;
     const bot = getBot(job.bot_id);
-    if (!bot || bot.status !== "active") continue;
+    if (!bot) {
+      // Nothing will ever run this one. It used to wait in the queue for good, and every later
+      // kick walked past it again (measured: a retry of an interrupted job whose bot was deleted).
+      db.prepare("UPDATE queue_jobs SET status='error', result=?, finished_at=? WHERE id=?").run("bot not found: the bot of this job was deleted", now(), job.id);
+      continue;
+    }
+    if (bot.status !== "active") continue;
     void runJob(job.id);
   }
 }
@@ -259,6 +265,9 @@ export function retryInterruptedJob(jobId: string): { ok: true; retriedFrom: str
   if (!job) return { ok: false, code: 404, error: "job not found" };
   if (job.status !== "interrupted") {
     return { ok: false, code: 409, error: `job is '${job.status}', only 'interrupted' jobs can be retried after review` };
+  }
+  if (!getBot(job.bot_id) || !db.prepare("SELECT 1 FROM conversations WHERE id=?").get(job.conversation_id)) {
+    return { ok: false, code: 409, error: "the bot or the conversation of this job no longer exists; dismiss it instead" };
   }
   const next = enqueueJob(job.bot_id, job.conversation_id, job.prompt, job.source, job.routine_id ?? undefined);
   db.prepare("UPDATE queue_jobs SET status='retried', result=? WHERE id=? AND status='interrupted'").run(`retried as ${next.id}`, job.id);

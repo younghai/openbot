@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import { db, now, uid } from "../src/db.js";
 import {
   dismissInterruptedJob,
+  kickQueue,
   listInterruptedJobs,
   markRunningJobsInterrupted,
   retryInterruptedJob,
   reviewInterruptedJob,
 } from "../src/queue.js";
 import { conversationsRouter } from "../src/routes/conversations.js";
+import { botsRouter } from "../src/routes/bots.js";
+// the server always loads this module before a route runs, and the bot delete route writes its table
+import "../src/skill-proposals.js";
 
 describe("interrupted job review and retry lifecycle", () => {
   it("marks running jobs interrupted, surfaces recorded side effects, and retries once safely", () => {
@@ -94,5 +98,37 @@ describe("interrupted job review and retry lifecycle", () => {
     expect(dismiss1.status).toBe(200);
     const dismiss2 = await conversationsRouter.request(`/queue/${j2}/dismiss`, { method: "POST" });
     expect(dismiss2.status).toBe(409);
+  });
+
+  it("a deleted bot takes its interrupted jobs with it, a job without its bot is not retried, and a pending job without its bot ends", async () => {
+    const botId = `bot-gone-${uid()}`;
+    const convId = `conv-gone-${uid()}`;
+    const jobId = `job-gone-${uid()}`;
+    const ghostBot = `bot-never-${uid()}`;
+    const ghostJob = `job-ghost-${uid()}`;
+    const parked = `job-parked-${uid()}`;
+    const t = now();
+    db.prepare("INSERT INTO bots (id, name, emoji, persona, status, created_at) VALUES (?,?,?,?,?,?)").run(
+      botId, "GoneBot", "👻", "test", "paused", t
+    );
+    db.prepare("INSERT INTO conversations (id, kind, title, bot_id, created_at) VALUES (?,?,?,?,?)").run(
+      convId, "dm", "Gone DM", botId, t
+    );
+    const insertJob = (id: string, bot: string, status: string): void => {
+      db.prepare("INSERT INTO queue_jobs (id, bot_id, conversation_id, prompt, source, status, created_at) VALUES (?,?,?,?,?,?,?)").run(
+        id, bot, convId, "leftover task", "routine", status, t
+      );
+    };
+    insertJob(jobId, botId, "interrupted");
+    insertJob(ghostJob, ghostBot, "interrupted");
+    insertJob(parked, ghostBot, "pending");
+
+    const deleted = await botsRouter.request(`/bots/${botId}`, { method: "DELETE" });
+    expect(deleted.status).toBe(200);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM queue_jobs WHERE id=?").get(jobId)).toEqual({ n: 0 });
+
+    expect(retryInterruptedJob(ghostJob)).toMatchObject({ ok: false, code: 409 });
+    await kickQueue();
+    expect(db.prepare("SELECT status FROM queue_jobs WHERE id=?").get(parked)).toEqual({ status: "error" });
   });
 });

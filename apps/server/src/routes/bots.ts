@@ -77,7 +77,8 @@ botsRouter.delete("/bots/:id", async (c) => {
   db.prepare("DELETE FROM conversations WHERE bot_id=?").run(id);
   db.prepare("DELETE FROM memories WHERE bot_id=?").run(id);
   db.prepare("DELETE FROM routines WHERE bot_id=?").run(id);
-  db.prepare("DELETE FROM queue_jobs WHERE bot_id=? AND status IN ('pending','running')").run(id);
+  // an interrupted job waits for a review that nobody can give once the bot is gone
+  db.prepare("DELETE FROM queue_jobs WHERE bot_id=? AND status IN ('pending','running','interrupted')").run(id);
   db.prepare("DELETE FROM channel_members WHERE bot_id=?").run(id);
   db.prepare("UPDATE tasks SET assignee_bot_id=NULL WHERE assignee_bot_id=?").run(id);
   // indexes and saved rules only this bot could use

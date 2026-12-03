@@ -128,7 +128,7 @@ conversationsRouter.delete("/conversations/:id", async (c) => {
   for (const a of db.prepare("SELECT id FROM approvals WHERE conversation_id=? AND status='pending'").all(id) as { id: string }[]) decideApproval(a.id, "denied");
   db.prepare("DELETE FROM message_feedback WHERE conversation_id=?").run(id);
   db.prepare("DELETE FROM messages WHERE conversation_id=?").run(id);
-  db.prepare("DELETE FROM queue_jobs WHERE conversation_id=? AND status IN ('pending','running')").run(id);
+  db.prepare("DELETE FROM queue_jobs WHERE conversation_id=? AND status IN ('pending','running','interrupted')").run(id);
   if (conv.kind === "channel") {
     db.prepare("DELETE FROM channel_members WHERE conversation_id=?").run(id);
     db.prepare("UPDATE tasks SET conversation_id=NULL WHERE conversation_id=?").run(id);

@@ -189,6 +189,8 @@ export interface Bootstrap {
   skills: Skill[];
   credentials: CredentialStatus[];
   computerProviderKinds: string[];
+  /** the IANA zone the server's clock runs in; cron routines fire by it */
+  timezone: string;
 }
 
 export interface Approval {

@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const VERSION = "0.1.0";
+/** The zone cron routines fire in. The server's own clock, so the Routines page can say which one it is. */
+export const TIMEZONE: string = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export const PORT = Number(process.env.OPENBOT_PORT || 8940);
 export const HOST = (process.env.OPENBOT_HOST || "127.0.0.1").trim();
 export const ALLOW_UNAUTHENTICATED_PUBLIC = process.env.OPENBOT_ALLOW_UNAUTHENTICATED === "1";

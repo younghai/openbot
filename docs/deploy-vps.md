@@ -32,6 +32,8 @@ docker compose up -d --build
 
 접근 토큰을 설정하면 모든 `/api/*` 요청(`/api/health` 제외)은 `Authorization: Bearer <토큰>`을 요구하고, WebSocket과 미디어/파일 뷰어만 `?token=` 쿼리 폴백을 허용합니다. 연속 인증 실패 시 IP당 속도 제한(429)이 걸립니다.
 
+루틴의 cron은 서버 시간대로 돌아갑니다. 컨테이너의 기본 시간대는 `Asia/Seoul`이고 `.env`의 `TZ`로 바꿉니다. 루틴 화면 위쪽에 지금 적용되는 시간대가 적혀 있습니다.
+
 아래 명령에서 토큰을 편하게 쓰려면 셸에 불러 두세요:
 
 ```bash

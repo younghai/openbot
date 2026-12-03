@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { Hono } from "hono";
 import { db, uid, now } from "../db.js";
-import { DATA_DIR, MEDIA_DIR } from "../config.js";
+import { DATA_DIR, MEDIA_DIR, TIMEZONE } from "../config.js";
 import { providerStatus, providers as computerProviders } from "../computers/index.js";
 import { listJobs } from "../queue.js";
 import { listSkills } from "../tools/core.js";
@@ -47,6 +47,7 @@ platformRouter.get("/bootstrap", async (c) => {
     skills: listSkills(),
     credentials: listCredentialStatus(),
     computerProviderKinds: Object.keys(computerProviders),
+    timezone: TIMEZONE,
   });
 });
 

@@ -10,13 +10,15 @@ export function Routines({ boot, refresh, onMakeBot }: { boot: Bootstrap; refres
   const [prompt, setPrompt] = useState("");
   const [mode, setMode] = useState<"act" | "report">("act");
   const [goal, setGoal] = useState("");
+  // a routine written as "9시" fires at nine in the server's zone, which is not always the person's
+  const schedule = <>cron 스케줄에 따라 봇이 스스로 대화를 시작합니다. 시간은 서버 시간대 <code>{boot.timezone}</code> 기준입니다. 실패 10회 연속 시 자동 비활성화됩니다.</>;
 
   // a routine is a bot's; with no bot there is nobody to give one to
   if (boot.bots.length === 0) {
     return (
       <div className="page">
         <h2>루틴</h2>
-        <p className="muted">cron 스케줄에 따라 봇이 스스로 대화를 시작합니다. 실패 10회 연속 시 자동 비활성화됩니다.</p>
+        <p className="muted">{schedule}</p>
         <NeedsBot reason="루틴은 스스로 대화를 시작할 봇이 있어야 만들 수 있습니다." onMakeBot={onMakeBot} />
       </div>
     );
@@ -24,7 +26,7 @@ export function Routines({ boot, refresh, onMakeBot }: { boot: Bootstrap; refres
   return (
     <div className="page">
       <h2>루틴</h2>
-      <p className="muted">cron 스케줄에 따라 봇이 스스로 대화를 시작합니다. 실패 10회 연속 시 자동 비활성화됩니다.</p>
+      <p className="muted">{schedule}</p>
 
       <div className="card">
         <div className="form-grid">

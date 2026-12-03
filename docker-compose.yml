@@ -15,6 +15,8 @@ services:
       - OPENBOT_PORT=8940
       - OPENBOT_DATA_DIR=/data
       - OPENBOT_WEB_DIST=/app/web-dist
+      # The zone cron routines fire in. A node image's clock is UTC, so "9시" would run at nine UTC.
+      - TZ=${TZ:-Asia/Seoul}
       # Required for non-loopback binds (refuses to start without it)
       - OPENBOT_AUTH_TOKEN=${OPENBOT_AUTH_TOKEN:?Set OPENBOT_AUTH_TOKEN in .env before starting}
       # Optional: pin encryption key via env instead of /data/.secret

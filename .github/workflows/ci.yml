@@ -210,10 +210,9 @@ jobs:
           set +e
           for TARGET in /data/.secret /data/openbot.db /data/.auth-token /proc/1/environ; do
             OUT=$(confined "echo command-ran; cat $TARGET; echo \"cat exit=\$?\"" 2>&1)
-            CODE=$?
             set -e
-            echo "read refusal for $TARGET: exit=$CODE $(head -c 300 <<<"$OUT")"
-            test "$CODE" -ne "0"
+            # the exit code is the echo's; whether `cat` got through is what it printed
+            echo "read refusal for $TARGET: $(head -c 300 <<<"$OUT")"
             grep -q "command-ran" <<<"$OUT"
             grep -q "cat exit=[1-9]" <<<"$OUT"
             ! grep -q "OPENBOT_\|$KEY" <<<"$OUT"
@@ -324,13 +323,21 @@ jobs:
           set -euo pipefail
           git show fd80fad:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
           git show fd80fad:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
-          printf '\nexport const sandboxProfile = () => "(version 1)\\n(allow default)\\n";\n' >> apps/server/src/computers/local.ts
+          sed -i 's/^function sandboxProfile(/export function sandboxProfile(/' apps/server/src/computers/local.ts
           set +e
           pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "planted where commands can write|signal the server|plain file or a link sits" > control.log 2>&1
           CODE=$?
           set -e
           grep -E "Tests |✓|×|↓|FAIL |AssertionError|Expected|Received|server signalled" control.log
-          test "$CODE" -ne "0"
+          # A file that did not load fails every test in it for nothing (measured: a stub that clashed
+          # with a name already declared turned this job green over "no tests"). So each test has to
+          # be named on a line of its own, as failed.
+          ! grep -q "no tests\|FAIL  test/deploy-runtime.test.ts \[" control.log
+          grep -q "×.*planted where commands can write" control.log
+          grep -q "×.*signal the server" control.log
+          # reported, not required: whether a plain file among the paths really ended the wrapper is
+          # what this run finds out
+          echo "plain file or link among the paths, on the old wrapper: $(grep -E "×|✓" control.log | grep "plain file or a link sits" || echo "not listed")"
 
   browser-image:
     name: Browser image (INSTALL_PLAYWRIGHT=1) launches Chromium

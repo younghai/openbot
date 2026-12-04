@@ -217,7 +217,7 @@ describe("read confinement of commands", () => {
         return;
       }
       expect(argv[0]).toMatch(/python3/);
-      expect(argv.slice(0, -2)).toEqual([argv[0], "-I", "-S", expect.stringMatching(/landlock-exec\.py$/), expect.any(String)]);
+      expect(argv.slice(0, -2)).toEqual([argv[0], "-I", "-S", expect.stringMatching(/landlock-exec\.py$/), expect.any(String), "--"]);
       const rules = JSON.parse(argv[4]) as { rw: string[] };
       expect(rules.rw).toContain(fs.realpathSync.native(workspace));
       expect(argv[5]).toBe("--");
@@ -279,7 +279,7 @@ describe("read confinement of commands", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 60_000); // seventeen processes started one after the other: a quarter of a second each on a CI runner
 
   const itIf = (condition: boolean) => (condition ? it : it.skip);
 

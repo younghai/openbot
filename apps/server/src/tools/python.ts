@@ -1,5 +1,6 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { registerTool, retryHint } from "./gateway.js";
 import { COMMON_PACKAGES, describeEnv, pythonHint, type PythonEnv } from "./pythonHints.js";
@@ -71,7 +72,10 @@ setInterval(() => {
 function probeEnv(): PythonEnv {
   const probe = "import importlib.util as u, sys; print(sys.version.split()[0]); print(','.join(m for m in " + JSON.stringify(COMMON_PACKAGES) + " if u.find_spec(m)))";
   try {
-    const [version = "", packages = ""] = execFileSync(pythonBin(), ["-c", probe], { encoding: "utf8", timeout: 3000 }).trim().split("\n");
+    // confined like every other run of it: this one happens at start-up, before any approval, and
+    // the interpreter named by PATH may sit where bot commands can write
+    const argv = confinedArgv([pythonBin(), "-c", probe], os.tmpdir());
+    const [version = "", packages = ""] = execFileSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: 5000 }).trim().split("\n");
     return { version: version || null, packages: packages.split(",").filter(Boolean) };
   } catch {
     return { version: null, packages: null };

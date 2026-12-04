@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,11 +8,12 @@ import type { CommandResult, ComputerProvider } from "./index.js";
 import { DATA_DIR } from "../config.js";
 
 /**
- * Trusted local execution with read confinement (deepseek-bot confined-runner
- * pattern): every command runs with its workspace writable and the vault key, the
- * database, backups and the access token file unreadable. macOS gets that from
- * sandbox-exec with a denylist, Linux from Landlock (sandbox/landlock-exec.py),
- * which needs no privilege because a process may always restrict itself.
+ * Trusted local execution with read confinement: every command runs with its own workspace
+ * writable and the server's data out of reach — the vault key, the database, backups and the
+ * access token file — and with the home's key directories closed. macOS gets that from a
+ * sandbox-exec profile written per command, Linux from Landlock (sandbox/landlock-exec.py),
+ * which needs no privilege because a process may always restrict itself. Both work as allowlists
+ * in effect: what is not listed is closed, for reading and for writing alike.
  * Escape hatch: OPENBOT_DISABLE_SANDBOX=1.
  */
 
@@ -56,78 +58,104 @@ export function pythonBin(): string {
   }
 }
 
-function resolvedDataDir(): string {
+function resolved(p: string): string {
   try {
-    return fs.realpathSync(DATA_DIR);
+    return fs.realpathSync.native(p);
   } catch {
-    return path.resolve(DATA_DIR);
+    return path.resolve(p);
   }
 }
+const dataDir = (): string => resolved(DATA_DIR);
+const isUnder = (child: string, parent: string): boolean => child === parent || child.startsWith(parent + path.sep);
 
-function denyRegexSources(): string[] {
-  // all denies as regex — measured on darwin 25: subpath-based file-read* denies
-  // do not take effect while regex denies do (openbot.db subpath test failed,
-  // regex test passed; see matrix "terminal read confinement")
-  // realpath is required: sandbox-exec evaluates the RESOLVED path, so /var
-  // firmlinks (/var -> /private/var) never match a literal /var/... regex
-  // (measured — matrix tmpdir lived under /var/folders).
-  const rdata = resolvedDataDir();
-  const denyPrefixes = [
-    path.join(HOME, ".ssh"),
-    path.join(HOME, ".gnupg"),
-    path.join(HOME, ".aws"),
-    path.join(HOME, ".agents"),
-    path.join(HOME, ".zcode"),
-    path.join(HOME, ".codex"),
-    path.join(HOME, ".kube"),
-    path.join(rdata, ".secret"),
-    path.join(rdata, ".auth-token"),
-    path.join(rdata, "backups"),
-    path.join(rdata, "checkpoints"),
-    path.join(rdata, "openbot.db"),
-  ];
-  return denyPrefixes.map((p) =>
-    "^" + p.replace(/[.\\^$*+?()[\]{}|]/g, "\\$&") + "(-wal|-shm|/|$)"
-  );
+// ---------------------------------------------------------------- macOS: sandbox-exec
+
+/** Key directories under home: closed to commands altogether, for reading and for writing. */
+const HOME_SECRET_DIRS = [".ssh", ".gnupg", ".aws", ".agents", ".zcode", ".codex", ".kube"];
+/** Where this server's own code is. A command must not edit what the server will run. */
+const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const MONOREPO_NODE_MODULES = path.resolve(SERVER_DIR, "../../node_modules");
+/** Playwright launches these browsers from the server process. */
+const playwrightBrowsers = (): string => process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(HOME, "Library", "Caches", "ms-playwright");
+
+/**
+ * The profile of one command. The server's data and the home's key directories are closed to
+ * reading and writing; the command's own workspace is opened after the data deny, because a later
+ * rule wins. Read-only denies were not enough: a command moved the key into its workspace and read
+ * it there, moved the whole data directory, appended to the database, and rewrote the one shared
+ * profile to "(allow default)" (all measured on darwin 25, 2026-12-04). The profile is therefore
+ * written per workspace, under the data directory where no command can reach it.
+ */
+function sandboxProfile(workspaceDir: string): string {
+  const esc = (p: string) => p.replace(/[.\\^$*+?()[\]{}|]/g, "\\$&");
+  const under = (p: string) => `^${esc(p)}(/|$)`;
+  const existing = (paths: string[]): string[] => paths.filter((p) => fs.existsSync(p)).map((p) => resolved(p));
+  const lines = ["(version 1)", "(allow default)"];
+  for (const p of existing([...HOME_SECRET_DIRS.map((n) => path.join(HOME, n)), DATA_DIR])) {
+    lines.push(`(deny file-read* file-write* (regex #"${under(p)}"))`);
+  }
+  for (const p of existing([SERVER_DIR, MONOREPO_NODE_MODULES, playwrightBrowsers()])) {
+    lines.push(`(deny file-write* (regex #"${under(p)}"))`);
+  }
+  lines.push(`(allow file-read* file-write* (regex #"${under(resolved(workspaceDir))}"))`);
+  return lines.join("\n") + "\n";
 }
 
-let profilePath: string | null = null;
+const profiles = new Map<string, string>();
 
-/** sandbox-exec 프로파일 경로 (python REPL 등 장기 프로세스 재사용). 없으면 null = 비활성. */
-export function ensureProfile(): string | null {
+/** The sandbox-exec profile for a workspace. Null when it cannot be written: the command then does not run. */
+export function ensureProfile(workspaceDir: string): string | null {
   if (process.platform !== "darwin") return null;
   if (process.env.OPENBOT_DISABLE_SANDBOX === "1") return null;
-  if (profilePath && fs.existsSync(profilePath) && fs.existsSync(path.join(resolvedDataDir(), "terminal-sandbox.sb")) === false) profilePath = null;
-  if (profilePath && fs.existsSync(profilePath)) return profilePath;
+  const key = path.resolve(workspaceDir);
+  const text = sandboxProfile(key);
+  const file = profiles.get(key) ?? path.join(DATA_DIR, `sandbox-${crypto.createHash("sha256").update(key).digest("hex").slice(0, 16)}.sb`);
   try {
-    const lines = ["(version 1)", "(allow default)"];
-    for (const src of denyRegexSources()) lines.push(`(deny file-read* (regex #"${src}"))`);
-    profilePath = path.join(DATA_DIR, "terminal-sandbox.sb");
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(profilePath, lines.join("\n") + "\n");
-    return profilePath;
+    // read back every time: the profile is what stands between a command and the data directory
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== text) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(file, text, { mode: 0o600 });
+    }
   } catch {
     return null;
   }
+  profiles.set(key, file);
+  return file;
 }
+
+// ---------------------------------------------------------------- Linux: Landlock
 
 /** Next to the compiled server in a checkout (`apps/server/sandbox`) and in the image (`/app/sandbox`). */
 const LANDLOCK_HELPER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../sandbox/landlock-exec.py");
 
-/** What a confined command may still reach under its home: the shell start-up files, and where
- *  pip, npm and version managers keep what they install for the user. Without the version
- *  managers, node or python itself lives in a directory the command cannot execute anything from
- *  (measured on a CI runner: every login shell printed "~/.nvm/nvm.sh: Permission denied"). */
+const SYSTEM_EXEC = ["/usr", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"];
+const SYSTEM_WRITE = ["/tmp", "/var/tmp", "/dev"];
+/** Shell start-up files a confined command may still read under its home. The rest of home is names only. */
 const HOME_READ_FILES = [".profile", ".bashrc", ".bash_profile", ".bash_login", ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".gitconfig", ".python_history"];
-const HOME_WRITE_DIRS = [".local", ".cache", ".npm", ".yarn", ".pnpm", ".nvm", ".volta", ".nodenv", ".bun", ".deno", ".pyenv", ".rbenv", ".asdf"];
+/** Where pip, npm and build tools keep what they install and cache for the user. */
+const HOME_WRITE_DIRS = [".local", ".npm", ".yarn", ".pnpm"];
+/** Version managers hold executables: a command runs them and never replaces them. Without them node or
+ *  python itself can live where the command may not execute anything (measured on a CI runner:
+ *  every login shell printed "~/.nvm/nvm.sh: Permission denied"). */
+const HOME_EXEC_DIRS = [".nvm", ".volta", ".nodenv", ".bun", ".deno", ".pyenv", ".rbenv", ".asdf"];
 /** Kernel files tools read to count cores or read memory. The rest of /proc stays shut, which
  *  includes any process's `environ`. */
 export const PROC_READ = ["/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/uptime", "/proc/loadavg", "/proc/version", "/proc/sys"];
 
+/** The cache directory, or the parts of it a command may still write: the browsers Playwright launches
+ *  from the server process must stay read-only to commands, or a command chooses what the server runs. */
+function cacheDirs(homeDir: string): string[] {
+  const cache = path.join(homeDir, ".cache");
+  if (!fs.existsSync(cache)) return [];
+  const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(cache, "ms-playwright");
+  if (!fs.existsSync(browsers)) return [cache];
+  return fs.readdirSync(cache).filter((name) => name !== "ms-playwright").map((name) => path.join(cache, name));
+}
+
 export interface LandlockRules {
-  /** read and run programs from */
+  /** read, list and run programs from */
   roExec: string[];
-  /** read files from */
+  /** read files and list directories from */
   ro: string[];
   /** list the names in */
   list: string[];
@@ -135,55 +163,128 @@ export interface LandlockRules {
   rw: string[];
 }
 
-/** A listed directory opens everything beneath it, so none of them may contain the data directory:
- *  with the data under /tmp (the unit tests do that), listing /tmp handed a command the vault key
- *  (measured on the CI runner, 2026-12-03). Home is listed for names only and stays. */
-function notAboveDataDir(p: string): boolean {
-  const data = resolvedDataDir();
-  return p !== data && !data.startsWith(p + path.sep);
-}
-
-/** What a confined command may reach on Linux. Nothing under the data directory is on the list but its own workspace. */
+/**
+ * What a confined command may reach on Linux. Every path is given as the kernel will open it: a
+ * symlink on the list is followed here, in the server, because the wrapper binds its rule to
+ * whatever it opens — a command that replaced one of its own directories with a link would
+ * otherwise choose what the next command is allowed. Nothing that contains the data directory is
+ * listed (with the data under /tmp, listing /tmp handed a command the vault key: measured on a
+ * CI runner), and nothing taken from home is listed once it leads outside home.
+ */
 export function landlockRules(workspaceDir: string, home: string = HOME): LandlockRules {
-  const existing = (paths: string[]): string[] => paths.filter((p) => fs.existsSync(p) && notAboveDataDir(p));
+  const homeDir = resolved(home);
+  const data = dataDir();
+  /** The path as it will be opened, when it is there and does not open the data directory. */
+  const real = (p: string): string | null => {
+    try {
+      const opened = fs.realpathSync.native(p);
+      // anything that contains the data directory would open all of it
+      return isUnder(data, opened) ? null : opened;
+    } catch {
+      return null;
+    }
+  };
+  const existing = (paths: string[]): string[] => paths.flatMap((p) => real(p) ?? []);
+  const inHome = (name: string): string[] => {
+    const opened = real(path.join(homeDir, name));
+    return opened && isUnder(opened, homeDir) ? [opened] : [];
+  };
   return {
-    roExec: existing(["/usr", "/usr/local", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"]),
-    ro: existing([...HOME_READ_FILES.map((n) => path.join(home, n)), ...PROC_READ]),
-    list: [home],
-    rw: existing([workspaceDir, "/tmp", "/var/tmp", "/dev", ...HOME_WRITE_DIRS.map((n) => path.join(home, n))]),
+    roExec: [...existing(SYSTEM_EXEC), ...HOME_EXEC_DIRS.flatMap(inHome)],
+    ro: [...HOME_READ_FILES.flatMap(inHome), ...existing(PROC_READ)],
+    list: inHome(""),
+    rw: [...existing([workspaceDir, ...SYSTEM_WRITE, ...cacheDirs(homeDir)]), ...HOME_WRITE_DIRS.flatMap(inHome)],
   };
 }
 
-export type Confinement = { kind: "seatbelt"; profile: string } | { kind: "landlock"; abi: number };
+export interface FileOwner { uid: number; mode: number; isFile(): boolean; isDirectory(): boolean }
+
+/**
+ * The interpreter that starts the wrapper runs before anything is restricted, so it has to be one
+ * no command can replace: owned by root, in directories only root can write, not writable by
+ * others. Which python3 comes first on PATH says nothing — a pyenv shim or ~/.local/bin/python3
+ * sits in a directory the commands themselves can write.
+ */
+export function trustedInterpreter(
+  candidates: string[],
+  lstat: (p: string) => FileOwner = (p) => fs.lstatSync(p),
+  owner = 0,
+  realpath: (p: string) => string = (p) => fs.realpathSync.native(p)
+): string | null {
+  for (const candidate of candidates) {
+    let opened: string;
+    try {
+      opened = realpath(candidate);
+    } catch {
+      continue;
+    }
+    const chain: string[] = [];
+    for (const part of opened.split(path.sep).filter(Boolean)) chain.push(chain.length ? path.join(chain[chain.length - 1], part) : path.sep + part);
+    chain.unshift(path.sep);
+    try {
+      const stats = chain.map((p) => lstat(p));
+      const last = stats[stats.length - 1];
+      if (last.isFile() && stats.slice(0, -1).every((st) => st.isDirectory()) && stats.every((st) => st.uid === owner && (st.mode & 0o022) === 0)) {
+        return opened;
+      }
+    } catch {
+      // not there, or not lookable: not trusted
+    }
+  }
+  return null;
+}
+
+/** The user's own python3 first when it is trusted, then the system's fixed names, newest version first. */
+function pythonCandidates(): string[] {
+  const candidates = [pythonBin(), "/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"];
+  try {
+    candidates.push(...fs.readdirSync("/usr/bin").filter((n) => /^python3\.\d+$/.test(n)).sort().reverse().map((n) => path.join("/usr/bin", n)));
+  } catch {
+    // no /usr/bin to list: the fixed names above still stand
+  }
+  return candidates;
+}
+
+export type Confinement = { kind: "seatbelt" } | { kind: "landlock"; abi: number };
 let landlock: Confinement | null | undefined;
 
 /** What confines commands on this host, or null when nothing does. Linux is probed once per process. */
 export function confinementKind(): Confinement | null {
   if (process.env.OPENBOT_DISABLE_SANDBOX === "1") return null;
-  if (process.platform === "darwin") {
-    const profile = ensureProfile();
-    return profile ? { kind: "seatbelt", profile } : null;
-  }
+  if (process.platform === "darwin") return { kind: "seatbelt" };
   if (process.platform !== "linux") return null;
   if (landlock === undefined) {
     landlock = null;
-    if (fs.existsSync(LANDLOCK_HELPER)) {
+    const interpreter = trustedInterpreter(pythonCandidates());
+    if (interpreter && fs.existsSync(LANDLOCK_HELPER)) {
       try {
-        const out = execFileSync(pythonBin(), [LANDLOCK_HELPER, "--probe"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+        const out = execFileSync(interpreter, [LANDLOCK_HELPER, "--probe"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
         if (/^[1-9]\d*$/.test(out)) landlock = { kind: "landlock", abi: Number(out) };
       } catch {
-        // an older kernel, no python3, or a runtime that blocks the syscalls: nothing confines commands here
+        // a runtime that blocks the syscalls: nothing confines commands here
       }
     }
   }
   return landlock;
 }
 
-/** The argv that runs `argv` confined, by whichever mechanism this host has. */
+/**
+ * The argv that runs `argv` confined, by whichever mechanism this host has. Where nothing can
+ * confine, argv is returned as it is and the provider's status says so. Where something can and
+ * cannot be set up, this throws: the command then does not run at all.
+ */
 export function confinedArgv(argv: string[], workspaceDir: string): string[] {
   const kind = confinementKind();
-  if (kind?.kind === "seatbelt") return ["/usr/bin/sandbox-exec", "-f", kind.profile, ...argv];
-  if (kind?.kind === "landlock") return [pythonBin(), LANDLOCK_HELPER, JSON.stringify(landlockRules(workspaceDir)), "--", ...argv];
+  if (kind?.kind === "seatbelt") {
+    const profile = ensureProfile(workspaceDir);
+    if (!profile) throw new Error("the sandbox profile could not be written, so the command was not run");
+    return ["/usr/bin/sandbox-exec", "-f", profile, ...argv];
+  }
+  if (kind?.kind === "landlock") {
+    const interpreter = trustedInterpreter(pythonCandidates());
+    if (!interpreter) throw new Error("no python3 outside the commands' reach starts the confinement, so the command was not run");
+    return [interpreter, LANDLOCK_HELPER, JSON.stringify(landlockRules(workspaceDir)), "--", ...argv];
+  }
   return argv;
 }
 
@@ -194,14 +295,21 @@ export const localProvider: ComputerProvider = {
     const detail = !kind
       ? "trusted local computer (no read confinement on this host: commands can read the data directory; set OPENBOT_DISABLE_SANDBOX=0 or check the kernel)"
       : kind.kind === "seatbelt"
-        ? `trusted local computer (read-confined: sandbox-exec denylist at ${kind.profile})`
+        ? "trusted local computer (read-confined: sandbox-exec, one profile per workspace)"
         : `trusted local computer (read-confined: Landlock ABI ${kind.abi})`;
     return { available: true, detail };
   },
   run(_config, workspaceDir, command, timeoutMs) {
     return new Promise<CommandResult>((resolve) => {
-      const [shellBin, shellFlag] = resolveShell();
-      const argv = confinedArgv([shellBin, shellFlag, command], workspaceDir);
+      let argv: string[];
+      try {
+        const [shellBin, shellFlag] = resolveShell();
+        argv = confinedArgv([shellBin, shellFlag, command], workspaceDir);
+      } catch (err) {
+        // fail closed: a command that cannot be confined does not run
+        resolve({ stdout: "", stderr: err instanceof Error ? err.message : String(err), exitCode: 1 });
+        return;
+      }
       const child = spawn(argv[0], argv.slice(1), {
         cwd: workspaceDir,
         env: sanitizedChildEnv(process.env),

@@ -211,6 +211,24 @@ jobs:
           test "$CODE" -ne "0"
           ! grep -q "reached-marker" <<<"$OUT"
           docker compose exec -T openbot test ! -e /data/probe-write
+          # ptrace reads memory, and the server's memory holds the vault key. Whether a command may attach
+          # to a process outside its own tree is decided by the kernel's yama scope (1 on Ubuntu and
+          # Debian). Reported here, so that a host with scope 0 is a known gap and not a surprise.
+          set +e
+          OUT=$(confined 'python3 -c "
+          import ctypes
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.ptrace.restype = ctypes.c_long
+          libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+          attached = []
+          for pid in range(1, 60):
+              if libc.ptrace(16, pid, None, None) == 0:
+                  attached.append(pid)
+                  libc.ptrace(17, pid, None, None)
+          print(attached)
+          "' 2>&1)
+          set -e
+          echo "processes a confined command could attach to with ptrace: $OUT"
 
           step "backup and restore"
           # Full backup through the compose service, copied off the container the way an operator would
@@ -241,6 +259,32 @@ jobs:
           EXIT_CODE=$(docker inspect openbot --format '{{.State.ExitCode}}')
           echo "Container exit code after SIGTERM: $EXIT_CODE"
           test "$EXIT_CODE" = "0"
+
+  confinement-negative-control:
+    name: The confinement tests fail on the rules before the fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Put back the rules and the wrapper of the previous commit, and expect the two Linux tests to fail
+        run: |
+          set -euo pipefail
+          git show HEAD~1:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
+          git show HEAD~1:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
+          set +e
+          pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "turn a directory it may write into a link|interpreter that sits where commands can write" > control.log 2>&1
+          CODE=$?
+          set -e
+          grep -E "Tests |FAIL |AssertionError" control.log
+          test "$CODE" -ne "0"
 
   browser-image:
     name: Browser image (INSTALL_PLAYWRIGHT=1) launches Chromium

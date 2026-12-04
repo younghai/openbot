@@ -88,9 +88,12 @@ def main():
     wanted.append(("/proc/self", read))
     for path, access in wanted:
         try:
-            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            # No following: the server resolved every path, and a link put in one of them since
+            # then must not choose what gets opened. /proc/self is the one link that is meant.
+            nofollow = 0 if path == "/proc/self" else os.O_NOFOLLOW
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC | nofollow)
         except OSError:
-            continue  # a path that is not there grants nothing
+            continue  # a path that is not there, or is now a link, grants nothing
         # the kernel refuses a rule that asks for directory rights on a file
         if not stat.S_ISDIR(os.fstat(fd).st_mode):
             access &= ~DIR_ONLY
@@ -103,6 +106,7 @@ def main():
         fail("no_new_privs")
     if libc.syscall(num(RESTRICT_SELF), i32(ruleset), u32(0)) < 0:
         fail("restrict self")
+    os.close(ruleset)
     command = args[2:]
     os.execvp(command[0], command)
 

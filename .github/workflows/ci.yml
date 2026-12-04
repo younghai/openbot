@@ -301,45 +301,6 @@ jobs:
           echo "Container exit code after SIGTERM: $EXIT_CODE"
           test "$EXIT_CODE" = "0"
 
-  # Temporary. The commit before the confinement fixes of 2026-12-04 (second round) is fd80fad: this
-  # job puts its rules and wrapper back and expects the Linux-only tests to fail against them. A test
-  # that passes there catches nothing. The stub at the end only gives the test file an export the old
-  # code did not have yet; no Linux test calls it.
-  confinement-negative-control:
-    name: The confinement tests fail on the rules before the fix (fd80fad)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Put back the rules and the wrapper of fd80fad, and expect the three Linux tests to fail
-        run: |
-          set -euo pipefail
-          git show fd80fad:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
-          git show fd80fad:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
-          sed -i 's/^function sandboxProfile(/export function sandboxProfile(/' apps/server/src/computers/local.ts
-          set +e
-          pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "planted where commands can write|signal the server|plain file or a link sits" > control.log 2>&1
-          CODE=$?
-          set -e
-          grep -E "Tests |✓|×|FAIL |AssertionError|Error:|status [0-9]+|landlock-exec:|Expected|Received|server signalled" control.log
-          # A file that did not load fails every test in it for nothing (measured: a stub that clashed
-          # with a name already declared turned this job green over "no tests"). So each test has to
-          # be named on a line of its own, as failed.
-          ! grep -q "no tests\|FAIL  test/deploy-runtime.test.ts \[" control.log
-          grep -q "×.*planted where commands can write" control.log
-          grep -q "×.*signal the server" control.log
-          # reported, not required: whether a plain file among the paths really ended the wrapper is
-          # what this run finds out
-          echo "plain file or link among the paths, on the old wrapper: $(grep -E "×|✓" control.log | grep "plain file or a link sits" || echo "not listed")"
-
   browser-image:
     name: Browser image (INSTALL_PLAYWRIGHT=1) launches Chromium
     runs-on: ubuntu-latest

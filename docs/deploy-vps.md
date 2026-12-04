@@ -39,9 +39,15 @@ docker compose up -d --build
 
 ### 봇이 실행하는 명령은 어디까지 읽을 수 있나
 
-터미널 명령과 파이썬 세션은 Linux Landlock(macOS에서는 Seatbelt)으로 가둡니다. 명령은 시스템 경로(`/usr`, `/etc` 등)를 읽고 실행할 수 있고, 자기 워크스페이스와 `/tmp`에 쓸 수 있습니다. 그 밖은 커널이 막습니다. `/data/.secret`(자격증명 암호화 키), `openbot.db`, 백업, 접근 토큰 파일, 다른 프로세스의 환경(`/proc/<pid>/environ`)은 열 수 없습니다. 봇이 무엇을 실행해도 풀리지 않습니다. 커널 5.13 이상이면 됩니다. 적용됐는지는 `GET /api/computer-providers`의 `local.detail`에 `read-confined: Landlock ABI N`이 보이는지로 확인합니다. `OPENBOT_DISABLE_SANDBOX=1`은 끄는 스위치입니다.
+터미널 명령과 파이썬 세션은 Linux Landlock(macOS에서는 Seatbelt)으로 가둡니다. 명령은 시스템 경로(`/usr`, `/etc` 등)를 읽고 실행할 수 있고, 자기 워크스페이스와 `/tmp`에 쓸 수 있습니다. 그 밖은 커널이 막습니다. `/data/.secret`(자격증명 암호화 키), `openbot.db`, 백업, 접근 토큰 파일, 다른 프로세스의 환경(`/proc/<pid>/environ`)은 열 수 없고, 데이터 디렉터리 안에는 쓸 수도 없습니다. 봇이 무엇을 실행해도 풀리지 않습니다. 링크를 만들어 옮겨 읽기, 상위 폴더 이름을 바꿔 읽기, 격리 래퍼보다 먼저 실행될 코드 심기, 서버에 `SIGUSR1`을 보내 디버거 열기 모두 CI에서 닫혀 있는지 확인합니다.
 
-컨테이너는 root가 아닌 `node` 사용자로 돌고, 리눅스 역량을 전부 내려놓았으며(`cap_drop: ALL`), setuid 승격을 막았습니다(`no-new-privileges`). 로그는 10MB 파일 세 개로 돌립니다. 메모리 한도를 두려면 `.env`에 `OPENBOT_MEMORY_LIMIT=2g`를 둡니다.
+**커널은 6.12 이상(ABI 6)을 꺼두세요.** 그 아래에서도 파일은 막히지만 시그널은 막히지 않아, 명령이 서버를 멈출 수 있습니다. 6.2 미만(ABI 3)에서는 데이터 디렉터리의 파일을 비우는(`truncate`) 것도 막히지 않습니다. ABI 6부터는 명령이 자기가 띄운 자식 프로세스에게만 시그널을 보낼 수 있습니다. 그래서 봇은 앞선 명령에서 뒤로 띄워 둔 프로세스를 끌 수 없고, 뒤에서 돌 작업은 같은 명령 안에서 끝내야 합니다.
+
+적용됐는지는 `GET /api/computer-providers`의 `local.detail`에 `read-confined: Landlock ABI N`이 보이는지로 확인합니다. 이미지는 `OPENBOT_REQUIRE_SANDBOX=1`을 기본으로 둡니다: 무언가로든 명령을 가둘 수 없는 호스트에서는 명령을 실행하지 않습니다. `OPENBOT_DISABLE_SANDBOX=1`은 끄는 스위치입니다.
+
+컨테이너는 root가 아닌 `node` 사용자로 돌고, `/app`(서버 코드와 격리 래퍼)는 root 소유로 남습니다. 리눅스 역량을 전부 내려놓았으며(`cap_drop: ALL`), setuid 승격을 막았습니다(`no-new-privileges`). 로그는 10MB 파일 세 개로 돌립니다. 메모리 한도를 두려면 `.env`에 `OPENBOT_MEMORY_LIMIT=2g`를 둡니다.
+
+막지 못하는 것의 목록은 [SECURITY.md](../SECURITY.md)의 Known limits에 있습니다.
 
 ### 미리 빌드된 이미지
 

@@ -196,9 +196,9 @@ qwen2.5:14b(Ollama)를 일회용 인스턴스에 올려 위 경로들을 직접 
 
 - `OPENBOT_AUTH_TOKEN_FILE`이 가리키는 파일에서 토큰을 읽는다. `OPENBOT_AUTH_TOKEN`이 있으면 그쪽이 먼저다. `docker-compose.yml`은 `/data/.auth-token`을 쓴다.
 
-**읽기 격리**
+**명령 격리**
 
-- 봇이 실행하는 터미널 명령과 파이썬 세션은 Linux Landlock, macOS Seatbelt으로 가둔다. `GET /api/computer-providers`의 `local.detail`에 `read-confined: Landlock ABI <n>` 또는 `read-confined: sandbox-exec denylist at <path>`로 적힌다. 아무것도 적혀 있지 않으면 그 호스트에는 격리가 없다.
+- 봇이 실행하는 터미널 명령과 파이썬 세션은 Linux Landlock, macOS Seatbelt으로 가둔다. `GET /api/computer-providers`의 `local.detail`에 `read-confined: Landlock ABI <n>` 또는 `read-confined: sandbox-exec, one profile per workspace`로 적힌다. 아무것도 적혀 있지 않으면 그 호스트에는 격리가 없다. `OPENBOT_REQUIRE_SANDBOX=1`일 때(이미지의 기본값) 그 호스트에서는 명령이 실행되지 않고, `local.detail`에 그렇게 적힌다.
 
 **루틴의 시간대**
 

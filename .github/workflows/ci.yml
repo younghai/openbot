@@ -279,11 +279,12 @@ jobs:
           set -euo pipefail
           git show HEAD~1:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
           git show HEAD~1:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
+          echo "home directories the test could use: $(ls -d "$HOME"/.cache "$HOME"/.npm "$HOME"/.yarn "$HOME"/.pnpm "$HOME"/.local 2>/dev/null | tr "\n" " ")"
           set +e
           pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "turn a directory it may write into a link|interpreter that sits where commands can write" > control.log 2>&1
           CODE=$?
           set -e
-          grep -E "Tests |FAIL |AssertionError" control.log
+          grep -E "Tests |FAIL |AssertionError|symlink swap|the wrapper was started" control.log
           test "$CODE" -ne "0"
 
   browser-image:

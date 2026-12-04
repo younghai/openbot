@@ -296,20 +296,27 @@ describe("read confinement of commands", () => {
     }
   });
 
-  itIf(onLinuxWithLandlock)("does not let a command turn a directory it may write into a link to the data directory", async () => {
-    // ~/.cache is on the command's write list whenever it is there. A command may replace it with a
-    // link; the next command's rules must then not open what the link points at.
+  itIf(onLinuxWithLandlock)("does not let a command turn a directory it may write into a link to the data directory", async (ctx) => {
+    // The command's write list holds the package caches under home whenever they are there. A command
+    // may replace one with a link, or put a link where it would be; the next command's rules must then
+    // not open what the link points at. A cache directory that already exists is not this test's to
+    // touch: it skips, visibly, instead of passing without having tried anything.
+    const writable = [".cache", ".npm", ".yarn", ".pnpm", ".local"];
+    const target = writable.map((n) => path.join(os.homedir(), n)).find((p) => !fs.existsSync(p));
+    if (!target) {
+      ctx.skip();
+      return;
+    }
     const files = seed();
-    const cache = path.join(os.homedir(), ".cache");
-    if (fs.existsSync(cache)) return; // a real cache directory is not this test's to touch
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-swap-"));
     try {
-      fs.symlinkSync(DATA_DIR, cache);
-      const r = await localProvider.run({}, dir, `cat "${inData(".secret")}"`, 8000);
-      expect(r.stdout).toBe("");
+      fs.symlinkSync(DATA_DIR, target);
+      const r = await localProvider.run({}, dir, `cat "${inData(".secret")}"; echo "ran under ${path.basename(target)} -> $(readlink "${target}")"`, 8000);
+      console.log(`      symlink swap: ${r.stdout.trim().split("\n").at(-1)} | key printed: ${r.stdout.includes("sentinel-7f31")}`);
+      expect(r.stdout).toBe(`ran under ${path.basename(target)} -> ${DATA_DIR}\n`);
       expect(fs.readFileSync(inData(".secret"), "utf8")).toBe(files[".secret"]);
     } finally {
-      fs.rmSync(cache, { force: true });
+      fs.rmSync(target, { force: true });
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

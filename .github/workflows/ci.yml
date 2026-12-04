@@ -260,26 +260,29 @@ jobs:
           echo "Container exit code after SIGTERM: $EXIT_CODE"
           test "$EXIT_CODE" = "0"
 
+  # Temporary. The last commit before the confinement fix of 2026-12-04 is 722442d: this job puts
+  # its rules and wrapper back and expects the two Linux-only tests to fail against them. A test that
+  # passes there catches nothing.
   confinement-negative-control:
-    name: The confinement tests fail on the rules before the fix
+    name: The confinement tests fail on the rules before the fix (722442d)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Put back the rules and the wrapper of the previous commit, and expect the two Linux tests to fail
+      - name: Put back the rules and the wrapper of 722442d, and expect the two Linux tests to fail
         run: |
           set -euo pipefail
-          git show HEAD~1:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
-          git show HEAD~1:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
-          echo "home directories the test could use: $(ls -d "$HOME"/.cache "$HOME"/.npm "$HOME"/.yarn "$HOME"/.pnpm "$HOME"/.local 2>/dev/null | tr "\n" " ")"
+          git show 722442d:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
+          git show 722442d:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
+          echo "home directories the test could use: $(ls -d "$HOME"/.cache "$HOME"/.npm "$HOME"/.yarn "$HOME"/.pnpm "$HOME"/.local 2>/dev/null | tr '\n' ' ')"
           set +e
           pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "turn a directory it may write into a link|interpreter that sits where commands can write" > control.log 2>&1
           CODE=$?

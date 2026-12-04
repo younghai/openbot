@@ -262,7 +262,8 @@ jobs:
           grep -q "server-usr1-exit=1" <<<"$OUT"
           grep -q "child-exit=0" <<<"$OUT"
           grep -q "not permitted" <<<"$OUT"
-          docker compose exec -T openbot kill -USR1 "$SERVER_PID"
+          # kill is a shell built-in here: the image has no executable of that name
+          docker compose exec -T openbot sh -c "kill -USR1 $SERVER_PID"
           sleep 1
           if docker compose exec -T openbot node -e 'fetch("http://127.0.0.1:9229/json/version").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'; then
             echo "node's debugger is open in the server after SIGUSR1"
@@ -328,7 +329,7 @@ jobs:
           pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "planted where commands can write|signal the server|plain file or a link sits" > control.log 2>&1
           CODE=$?
           set -e
-          grep -E "Tests |✓|×|↓|FAIL |AssertionError|Expected|Received|server signalled" control.log
+          grep -E "Tests |✓|×|FAIL |AssertionError|Error:|status [0-9]+|landlock-exec:|Expected|Received|server signalled" control.log
           # A file that did not load fails every test in it for nothing (measured: a stub that clashed
           # with a name already declared turned this job green over "no tests"). So each test has to
           # be named on a line of its own, as failed.

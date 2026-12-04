@@ -77,6 +77,13 @@ jobs:
           test "$UID_VAL" != "0"
           docker compose exec -T openbot python3 --version
           docker compose exec -T openbot python3 sandbox/landlock-exec.py --probe
+          # /app belongs to root. The server runs the wrapper and its own code as the node user, which
+          # is the user every command runs as: nothing there may be theirs to replace.
+          OWNED=$(docker compose exec -T openbot sh -c 'find /app -user node -print -quit; echo "find-exit=$?"')
+          echo "files under /app owned by the runtime user: $(head -n 1 <<<"$OWNED")"
+          grep -q "find-exit=0" <<<"$OWNED"
+          test "$(head -n 1 <<<"$OWNED")" = "find-exit=0"
+          test "$(docker compose exec -T openbot sh -c 'for f in /app/sandbox/landlock-exec.py /app/dist/index.js; do test -w "$f" && echo "writable: $f"; done; true')" = ""
 
           step "health"
           # Health probe (unauthenticated)
@@ -187,28 +194,39 @@ jobs:
           ' "$RESULT" "$KEY" "$TOKEN"
 
           step "wrapper by hand"
-          # The wrapper by hand, with rules shaped like the server's own: what is listed works, the rest
-          # is refused. Git and pip are not in the image; those two lines only report.
+          # The wrapper by hand, started the way the server starts it, with a hand-written rule set:
+          # what is listed works, the rest is refused. (The server's own rule set is covered by the
+          # unit tests.) Git and pip are not in the image; those two lines only report.
           RULES='{"roExec":["/usr","/usr/local","/bin","/sbin","/lib","/lib64","/etc"],"ro":["/proc/cpuinfo","/proc/meminfo","/proc/stat","/proc/loadavg"],"list":["/home/node"],"rw":["/tmp","/dev","/home/node"]}'
-          confined() { docker compose exec -T openbot python3 sandbox/landlock-exec.py "$RULES" -- bash -lc "$1"; }
+          confined() { docker compose exec -T openbot python3 -I -S sandbox/landlock-exec.py "$RULES" -- bash -lc "$1"; }
           confined 'echo "wrapper: node $(node -v), npm $(npm --version), $(python3 -c "import os; print(os.cpu_count())") cores"'
           confined 'python3 -c "import ssl, sqlite3; print(ssl.OPENSSL_VERSION, sqlite3.sqlite_version)"'
           confined 'python3 -m pip --version || echo "pip: not installed"'
           confined 'git --version || echo "git: not installed"'
           confined 'echo written > "$HOME/allowed.txt" && cat "$HOME/allowed.txt"'
+          # Each refusal on its own, and each with a marker that the command itself ran: a wrapper that
+          # did not start fails every refusal for nothing. `cat` stopping at the first file used to
+          # leave the second one unread by this test.
           set +e
-          OUT=$(confined 'cat /data/.secret && cat /proc/1/environ && echo leaked-marker' 2>&1)
-          CODE=$?
+          for TARGET in /data/.secret /data/openbot.db /data/.auth-token /proc/1/environ; do
+            OUT=$(confined "echo command-ran; cat $TARGET; echo \"cat exit=\$?\"" 2>&1)
+            CODE=$?
+            set -e
+            echo "read refusal for $TARGET: exit=$CODE $(head -c 300 <<<"$OUT")"
+            test "$CODE" -ne "0"
+            grep -q "command-ran" <<<"$OUT"
+            grep -q "cat exit=[1-9]" <<<"$OUT"
+            ! grep -q "OPENBOT_\|$KEY" <<<"$OUT"
+            set +e
+          done
           set -e
-          echo "read refusal: exit=$CODE $OUT"
-          test "$CODE" -ne "0"
-          ! grep -q "leaked-marker\|$KEY" <<<"$OUT"
           set +e
           OUT=$(confined 'echo x > /data/probe-write && echo reached-marker' 2>&1)
           CODE=$?
           set -e
           echo "write refusal: exit=$CODE $OUT"
           test "$CODE" -ne "0"
+          grep -q "reached-marker" <<<"$(confined 'echo reached-marker' 2>&1)"
           ! grep -q "reached-marker" <<<"$OUT"
           docker compose exec -T openbot test ! -e /data/probe-write
           # ptrace reads memory, and the server's memory holds the vault key. Whether a command may attach
@@ -229,14 +247,29 @@ jobs:
           "' 2>&1)
           set -e
           echo "processes a confined command could attach to with ptrace: $OUT"
-          # A signal is not a file right. Whether a command may signal the server itself decides if a
-          # bot can stop it. That costs availability and reads nothing, so it is reported, not asserted.
-          SERVER_PID=$(docker compose exec -T openbot sh -c 'for p in /proc/[0-9]*; do grep -q "dist/index.js" "$p/cmdline" 2>/dev/null && echo "${p#/proc/}" && break; done')
+          # A signal is not a file right. The commands run as the same user as the server: one could
+          # stop it, and SIGUSR1 would open node's debugger in it. From Landlock ABI 6 a command may
+          # signal nothing but its own children. The server also keeps a listener of its own on
+          # SIGUSR1, which is what holds on older kernels: it is tried here from a process that is
+          # not confined (docker exec starts one), so each of the two is measured on its own.
+          SERVER_PID=$(docker compose exec -T openbot sh -c 'for p in /proc/[0-9]*; do tr "\\0" " " < "$p/cmdline" 2>/dev/null | grep -q "^node dist/index.js" && echo "${p#/proc/}" && break; done')
           test -n "$SERVER_PID"
+          echo "server pid: $SERVER_PID"
           set +e
-          OUT=$(confined "kill -0 $SERVER_PID; echo \"exit=\$?\"" 2>&1)
+          OUT=$(confined "kill -0 $SERVER_PID; echo \"server-probe-exit=\$?\"; kill -USR1 $SERVER_PID; echo \"server-usr1-exit=\$?\"; sleep 5 & kill \$!; wait; echo \"child-exit=\$?\"" 2>&1)
           set -e
-          echo "a confined command asking whether it may signal the server (pid $SERVER_PID): $OUT"
+          echo "a confined command signalling the server (pid $SERVER_PID), then its own child: $OUT"
+          grep -q "server-probe-exit=1" <<<"$OUT"
+          grep -q "server-usr1-exit=1" <<<"$OUT"
+          grep -q "child-exit=0" <<<"$OUT"
+          grep -q "not permitted" <<<"$OUT"
+          docker compose exec -T openbot kill -USR1 "$SERVER_PID"
+          sleep 1
+          if docker compose exec -T openbot node -e 'fetch("http://127.0.0.1:9229/json/version").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'; then
+            echo "node's debugger is open in the server after SIGUSR1"
+            exit 1
+          fi
+          echo "node's debugger after SIGUSR1 reached the server from outside the confinement: closed"
 
           step "backup and restore"
           # Full backup through the compose service, copied off the container the way an operator would
@@ -268,11 +301,12 @@ jobs:
           echo "Container exit code after SIGTERM: $EXIT_CODE"
           test "$EXIT_CODE" = "0"
 
-  # Temporary. The last commit before the confinement fix of 2026-12-04 is 722442d: this job puts
-  # its rules and wrapper back and expects the two Linux-only tests to fail against them. A test that
-  # passes there catches nothing.
+  # Temporary. The commit before the confinement fixes of 2026-12-04 (second round) is fd80fad: this
+  # job puts its rules and wrapper back and expects the Linux-only tests to fail against them. A test
+  # that passes there catches nothing. The stub at the end only gives the test file an export the old
+  # code did not have yet; no Linux test calls it.
   confinement-negative-control:
-    name: The confinement tests fail on the rules before the fix (722442d)
+    name: The confinement tests fail on the rules before the fix (fd80fad)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -285,17 +319,17 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Put back the rules and the wrapper of 722442d, and expect the two Linux tests to fail
+      - name: Put back the rules and the wrapper of fd80fad, and expect the three Linux tests to fail
         run: |
           set -euo pipefail
-          git show 722442d:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
-          git show 722442d:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
-          echo "home directories the test could use: $(ls -d "$HOME"/.cache "$HOME"/.npm "$HOME"/.yarn "$HOME"/.pnpm "$HOME"/.local 2>/dev/null | tr '\n' ' ')"
+          git show fd80fad:apps/server/src/computers/local.ts > apps/server/src/computers/local.ts
+          git show fd80fad:apps/server/sandbox/landlock-exec.py > apps/server/sandbox/landlock-exec.py
+          printf '\nexport const sandboxProfile = () => "(version 1)\\n(allow default)\\n";\n' >> apps/server/src/computers/local.ts
           set +e
-          pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "turn a directory it may write into a link|interpreter that sits where commands can write" > control.log 2>&1
+          pnpm --filter @openbot/server exec vitest run test/deploy-runtime.test.ts -t "planted where commands can write|signal the server|plain file or a link sits" > control.log 2>&1
           CODE=$?
           set -e
-          grep -E "Tests |FAIL |AssertionError|symlink swap|the wrapper was started" control.log
+          grep -E "Tests |✓|×|↓|FAIL |AssertionError|Expected|Received|server signalled" control.log
           test "$CODE" -ne "0"
 
   browser-image:

@@ -18,6 +18,11 @@ import { startSlackGateway, stopSlackGateway } from "./channels/slack.js";
 import { closeAllPythonSessions } from "./tools/python.js";
 import { closeAllBrowsers } from "./tools/browser.js";
 
+// SIGUSR1 makes node open its debugger in this process, and every command a bot runs has the same
+// user as the server: a listener of our own keeps the debugger from ever opening (measured
+// 2026-12-04: with a listener the signal is only an event, without one the debugger listened).
+process.on("SIGUSR1", () => {});
+
 assertSafeBinding(HOST, AUTH_ENABLED, ALLOW_UNAUTHENTICATED_PUBLIC);
 ensureDirs();
 seedExampleSkill();

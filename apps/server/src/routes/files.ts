@@ -35,7 +35,8 @@ filesRouter.get("/files", (c) => {
     const root = resolveScope(c.req.query("scope") ?? "memory", c.req.query("computerId") || undefined, c.req.query("botId") || undefined);
     const sub = c.req.query("path") ?? "";
     const dir = sub ? safeWorkspacePath(root, sub) : root;
-    // ".openbot_*" is the platform's own plumbing (the interpreter's runner script), not the person's data
+    // ".openbot_*" is the platform's own namespace (earlier versions left the interpreter's runner
+    // script there), not the person's data
     const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.startsWith(".openbot_")).map((e) => ({
       name: e.name,
       type: e.isDirectory() ? "dir" : "file",

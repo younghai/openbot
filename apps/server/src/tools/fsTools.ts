@@ -47,7 +47,8 @@ registerTool({
   async execute(ctx, args) {
     const root = ensureWorkspace(workspaceFor(ctx.computer, ctx.bot.id));
     const dir = safeWorkspacePath(root, String(args.path ?? "."));
-    // the platform's own ".openbot_*" files are neither listed nor meant to be edited by the model
+    // ".openbot_*" is the platform's own namespace (earlier versions left the interpreter's runner
+    // there): neither listed nor meant to be edited by the model
     const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.startsWith(".openbot_"));
     return {
       path: path.relative(root, dir) || ".",

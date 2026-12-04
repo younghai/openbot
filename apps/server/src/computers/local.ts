@@ -8,18 +8,22 @@ import type { CommandResult, ComputerProvider } from "./index.js";
 import { DATA_DIR } from "../config.js";
 
 /**
- * Trusted local execution with read confinement: every command runs with its own workspace
- * writable and the server's data out of reach — the vault key, the database, backups and the
- * access token file — and with the home's key directories closed. macOS gets that from a
- * sandbox-exec profile written per command, Linux from Landlock (sandbox/landlock-exec.py),
- * which needs no privilege because a process may always restrict itself. Both work as allowlists
- * in effect: what is not listed is closed, for reading and for writing alike.
+ * Trusted local execution with confinement: every command runs with its own workspace writable,
+ * the server's data out of reach — the vault key, the database, backups and the access token
+ * file — the home's key directories closed, and no signal to any process but its own children
+ * (SIGUSR1 would open node's debugger in the server). macOS gets that from a sandbox-exec
+ * profile written per workspace, Linux from Landlock (sandbox/landlock-exec.py), which needs no
+ * privilege because a process may always restrict itself. Both work as allowlists in effect:
+ * what is not listed is closed, for reading and for writing alike.
+ * What the server itself opens for a model (fs.read, fs.write, the Files view) is not confined,
+ * so a link a command leaves in the workspace must not choose what it opens either:
+ * see safeWorkspacePath.
  * Escape hatch: OPENBOT_DISABLE_SANDBOX=1.
  */
 
 const HOME = os.homedir();
 const SENSITIVE_ENV_RE = /(?:^|_)(?:TOKEN|SECRET|API_KEY|PASSWORD|PASS)$/;
-const SENSITIVE_ENV_KEYS = new Set(["OPENBOT_AUTH_TOKEN", "OPENBOT_SECRET", "OPENBOT_ALLOW_UNAUTHENTICATED"]);
+const SENSITIVE_ENV_KEYS = new Set(["OPENBOT_AUTH_TOKEN", "OPENBOT_AUTH_TOKEN_FILE", "OPENBOT_SECRET", "OPENBOT_ALLOW_UNAUTHENTICATED"]);
 
 /** Strip server secrets and credentials before spawning bot-controlled child processes. */
 export function sanitizedChildEnv(
@@ -50,19 +54,22 @@ export function resolveShell(
   return ["/bin/sh", "-c"];
 }
 
-export function pythonBin(): string {
-  try {
-    return execFileSync("which", ["python3"], { encoding: "utf8" }).trim() || "python3";
-  } catch {
-    return "python3";
+/** Where PATH has python3, read from the directory listings: `which` is itself a program started by
+ *  name, and a directory commands can write may come before the system's on PATH. */
+export function pythonBin(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = (p) => fs.existsSync(p)): string {
+  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    if (dir && exists(path.join(dir, "python3"))) return path.join(dir, "python3");
   }
+  return "python3";
 }
 
+/** The path as the kernel names it. What is not there yet is named by its nearest ancestor that is. */
 function resolved(p: string): string {
   try {
     return fs.realpathSync.native(p);
   } catch {
-    return path.resolve(p);
+    const parent = path.dirname(p);
+    return parent === p ? path.resolve(p) : path.join(resolved(parent), path.basename(p));
   }
 }
 const dataDir = (): string => resolved(DATA_DIR);
@@ -71,12 +78,28 @@ const isUnder = (child: string, parent: string): boolean => child === parent || 
 // ---------------------------------------------------------------- macOS: sandbox-exec
 
 /** Key directories under home: closed to commands altogether, for reading and for writing. */
-const HOME_SECRET_DIRS = [".ssh", ".gnupg", ".aws", ".agents", ".zcode", ".codex", ".kube"];
+const HOME_SECRET_DIRS = [".ssh", ".gnupg", ".aws", ".agents", ".zcode", ".codex", ".kube", "Library/Keychains"];
+/** Read by the user's own shell, git and launchd before anything is confined. A command that could write one would choose what runs outside the sandbox the next time. */
+const HOME_STARTUP_FILES = [
+  ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".gitconfig",
+  "Library/LaunchAgents", "Library/LaunchDaemons",
+];
 /** Where this server's own code is. A command must not edit what the server will run. */
 const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const MONOREPO_NODE_MODULES = path.resolve(SERVER_DIR, "../../node_modules");
 /** Playwright launches these browsers from the server process. */
-const playwrightBrowsers = (): string => process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(HOME, "Library", "Caches", "ms-playwright");
+const playwrightBrowsers = (home: string): string => process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(home, "Library", "Caches", "ms-playwright");
+/** Where the access token is kept when not in the environment; commands get neither. */
+const tokenFile = (): string | null => process.env.OPENBOT_AUTH_TOKEN_FILE?.trim() || null;
+
+/** Every directory above the given paths: a rule tied to a path holds only while the path stays. */
+function foldersAbove(paths: string[]): string[] {
+  const found = new Set<string>();
+  for (const p of paths) {
+    for (let dir = path.dirname(p); dir !== path.dirname(dir); dir = path.dirname(dir)) found.add(dir);
+  }
+  return [...found];
+}
 
 /**
  * The profile of one command. The server's data and the home's key directories are closed to
@@ -85,17 +108,29 @@ const playwrightBrowsers = (): string => process.env.PLAYWRIGHT_BROWSERS_PATH ||
  * it there, moved the whole data directory, appended to the database, and rewrote the one shared
  * profile to "(allow default)" (all measured on darwin 25, 2026-12-04). The profile is therefore
  * written per workspace, under the data directory where no command can reach it.
+ *
+ * A deny holds for a path, so a folder that is renamed takes what is under it out of its reach: a
+ * command renamed the folder above the data directory and read the key by the new name (measured
+ * the same day). No folder above a protected path can now be renamed or removed, and those rules
+ * say nothing else: a file created beside the data directory is still allowed.
+ *
+ * A signal is not a file right. SIGUSR1 opens node's debugger in the server process, which runs as
+ * the same user, so a command may signal itself and its own children and nothing else.
  */
-function sandboxProfile(workspaceDir: string): string {
+export function sandboxProfile(workspaceDir: string, home: string = HOME): string {
   const esc = (p: string) => p.replace(/[.\\^$*+?()[\]{}|]/g, "\\$&");
+  const exact = (p: string) => `^${esc(p)}$`;
   const under = (p: string) => `^${esc(p)}(/|$)`;
-  const existing = (paths: string[]): string[] => paths.filter((p) => fs.existsSync(p)).map((p) => resolved(p));
-  const lines = ["(version 1)", "(allow default)"];
-  for (const p of existing([...HOME_SECRET_DIRS.map((n) => path.join(HOME, n)), DATA_DIR])) {
-    lines.push(`(deny file-read* file-write* (regex #"${under(p)}"))`);
-  }
-  for (const p of existing([SERVER_DIR, MONOREPO_NODE_MODULES, playwrightBrowsers()])) {
-    lines.push(`(deny file-write* (regex #"${under(p)}"))`);
+  const token = tokenFile();
+  const closed = [...HOME_SECRET_DIRS.map((n) => path.join(home, n)), DATA_DIR, ...(token ? [token] : [])].map(resolved);
+  const startup = HOME_STARTUP_FILES.map((n) => path.join(home, n)).map(resolved);
+  const code = [SERVER_DIR, MONOREPO_NODE_MODULES, playwrightBrowsers(home)].map(resolved);
+  const lines = ["(version 1)", "(allow default)", "(deny signal)", "(allow signal (target self))", "(allow signal (target children))"];
+  for (const p of closed) lines.push(`(deny file-read* file-write* (regex #"${under(p)}"))`);
+  for (const p of code) lines.push(`(deny file-write* (regex #"${under(p)}"))`);
+  for (const p of startup) lines.push(`(deny file-write* (regex #"${exact(p)}"))`);
+  for (const p of foldersAbove([...closed, ...code, ...startup])) {
+    lines.push(`(deny file-write-create file-write-unlink (regex #"${exact(p)}"))`);
   }
   lines.push(`(allow file-read* file-write* (regex #"${under(resolved(workspaceDir))}"))`);
   return lines.join("\n") + "\n";
@@ -143,13 +178,20 @@ const HOME_EXEC_DIRS = [".nvm", ".volta", ".nodenv", ".bun", ".deno", ".pyenv", 
 export const PROC_READ = ["/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/uptime", "/proc/loadavg", "/proc/version", "/proc/sys"];
 
 /** The cache directory, or the parts of it a command may still write: the browsers Playwright launches
- *  from the server process must stay read-only to commands, or a command chooses what the server runs. */
+ *  from the server process must stay read-only to commands, or a command chooses what the server runs.
+ *  Directories only, when it is split: a file needs none of these rights, and a link is followed by the
+ *  caller, which decides whether where it leads may be opened at all. */
 function cacheDirs(homeDir: string): string[] {
   const cache = path.join(homeDir, ".cache");
-  if (!fs.existsSync(cache)) return [];
   const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(cache, "ms-playwright");
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(cache, { withFileTypes: true });
+  } catch {
+    return [];
+  }
   if (!fs.existsSync(browsers)) return [cache];
-  return fs.readdirSync(cache).filter((name) => name !== "ms-playwright").map((name) => path.join(cache, name));
+  return entries.filter((e) => e.isDirectory() && path.join(cache, e.name) !== browsers).map((e) => path.join(cache, e.name));
 }
 
 export interface LandlockRules {
@@ -167,19 +209,27 @@ export interface LandlockRules {
  * What a confined command may reach on Linux. Every path is given as the kernel will open it: a
  * symlink on the list is followed here, in the server, because the wrapper binds its rule to
  * whatever it opens — a command that replaced one of its own directories with a link would
- * otherwise choose what the next command is allowed. Nothing that contains the data directory is
- * listed (with the data under /tmp, listing /tmp handed a command the vault key: measured on a
- * CI runner), and nothing taken from home is listed once it leads outside home.
+ * otherwise choose what the next command is allowed. That is also why where a link leads is
+ * checked before it is listed: nothing that holds the data directory is listed (with the data
+ * under /tmp, listing /tmp handed a command the vault key: measured on a CI runner), nothing
+ * inside it is but the workspace itself (a link planted in the cache directory to the backups
+ * folder opened the backups: found by review, 2026-12-04), and nothing taken from home is once
+ * it leads outside home.
  */
 export function landlockRules(workspaceDir: string, home: string = HOME): LandlockRules {
   const homeDir = resolved(home);
   const data = dataDir();
-  /** The path as it will be opened, when it is there and does not open the data directory. */
+  const workspace = resolved(workspaceDir);
+  const tokenPath = tokenFile();
+  const token = tokenPath ? resolved(tokenPath) : null;
+  /** The path as it will be opened, when it is there and opens none of what must stay shut. */
   const real = (p: string): string | null => {
     try {
       const opened = fs.realpathSync.native(p);
-      // anything that contains the data directory would open all of it
-      return isUnder(data, opened) ? null : opened;
+      if (isUnder(data, opened)) return null;
+      if (opened !== workspace && isUnder(opened, data)) return null;
+      if (token && isUnder(token, opened)) return null; // the access token, when it is kept outside the data directory
+      return opened;
     } catch {
       return null;
     }
@@ -189,11 +239,16 @@ export function landlockRules(workspaceDir: string, home: string = HOME): Landlo
     const opened = real(path.join(homeDir, name));
     return opened && isUnder(opened, homeDir) ? [opened] : [];
   };
+  // the cache itself only where it is still under home, like every other directory taken from home
+  const caches = (): string[] => {
+    const cache = inHome(".cache")[0];
+    return cache ? cacheDirs(homeDir).flatMap((p) => existing([p]).filter((opened) => isUnder(opened, cache))) : [];
+  };
   return {
     roExec: [...existing(SYSTEM_EXEC), ...HOME_EXEC_DIRS.flatMap(inHome)],
     ro: [...HOME_READ_FILES.flatMap(inHome), ...existing(PROC_READ)],
     list: inHome(""),
-    rw: [...existing([workspaceDir, ...SYSTEM_WRITE, ...cacheDirs(homeDir)]), ...HOME_WRITE_DIRS.flatMap(inHome)],
+    rw: [...existing([workspaceDir, ...SYSTEM_WRITE]), ...caches(), ...HOME_WRITE_DIRS.flatMap(inHome)],
   };
 }
 
@@ -247,8 +302,16 @@ function pythonCandidates(): string[] {
 
 export type Confinement = { kind: "seatbelt" } | { kind: "landlock"; abi: number };
 let landlock: Confinement | null | undefined;
+/** Isolated, without `site`: plain python honours PYTHON* variables and runs every usercustomize.py and
+ *  `.pth` line of the user's site-packages before the wrapper's first line, and ~/.local is where
+ *  commands may write (found by review, 2026-12-04). */
+const ISOLATED_PYTHON = ["-I", "-S"];
 
-/** What confines commands on this host, or null when nothing does. Linux is probed once per process. */
+/**
+ * What confines commands on this host, or null when nothing does. Linux is probed once per process.
+ * With OPENBOT_REQUIRE_SANDBOX=1 (the image sets it) a host where the probe finds nothing refuses
+ * every command instead of running it unconfined.
+ */
 export function confinementKind(): Confinement | null {
   if (process.env.OPENBOT_DISABLE_SANDBOX === "1") return null;
   if (process.platform === "darwin") return { kind: "seatbelt" };
@@ -258,7 +321,7 @@ export function confinementKind(): Confinement | null {
     const interpreter = trustedInterpreter(pythonCandidates());
     if (interpreter && fs.existsSync(LANDLOCK_HELPER)) {
       try {
-        const out = execFileSync(interpreter, [LANDLOCK_HELPER, "--probe"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+        const out = execFileSync(interpreter, [...ISOLATED_PYTHON, LANDLOCK_HELPER, "--probe"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
         if (/^[1-9]\d*$/.test(out)) landlock = { kind: "landlock", abi: Number(out) };
       } catch {
         // a runtime that blocks the syscalls: nothing confines commands here
@@ -269,9 +332,10 @@ export function confinementKind(): Confinement | null {
 }
 
 /**
- * The argv that runs `argv` confined, by whichever mechanism this host has. Where nothing can
- * confine, argv is returned as it is and the provider's status says so. Where something can and
- * cannot be set up, this throws: the command then does not run at all.
+ * The argv that runs `argv` confined, by whichever mechanism this host has. Where something can
+ * be set up and cannot be, this throws: the command then does not run at all. Where nothing can
+ * confine at all, argv is returned as it is — unless OPENBOT_REQUIRE_SANDBOX=1 asks for the
+ * command to be refused, which is what the image does.
  */
 export function confinedArgv(argv: string[], workspaceDir: string): string[] {
   const kind = confinementKind();
@@ -283,7 +347,10 @@ export function confinedArgv(argv: string[], workspaceDir: string): string[] {
   if (kind?.kind === "landlock") {
     const interpreter = trustedInterpreter(pythonCandidates());
     if (!interpreter) throw new Error("no python3 outside the commands' reach starts the confinement, so the command was not run");
-    return [interpreter, LANDLOCK_HELPER, JSON.stringify(landlockRules(workspaceDir)), "--", ...argv];
+    return [interpreter, ...ISOLATED_PYTHON, LANDLOCK_HELPER, JSON.stringify(landlockRules(workspaceDir)), "--", ...argv];
+  }
+  if (process.env.OPENBOT_REQUIRE_SANDBOX === "1") {
+    throw new Error("nothing confines a command on this host, and OPENBOT_REQUIRE_SANDBOX=1 is set, so the command was not run");
   }
   return argv;
 }
@@ -293,7 +360,9 @@ export const localProvider: ComputerProvider = {
   async status() {
     const kind = confinementKind();
     const detail = !kind
-      ? "trusted local computer (no read confinement on this host: commands can read the data directory; set OPENBOT_DISABLE_SANDBOX=0 or check the kernel)"
+      ? process.env.OPENBOT_REQUIRE_SANDBOX === "1"
+        ? "trusted local computer (commands are refused: nothing confines them on this host, and OPENBOT_REQUIRE_SANDBOX=1 is set)"
+        : "trusted local computer (no read confinement on this host: commands can read the data directory; set OPENBOT_DISABLE_SANDBOX=0 or check the kernel)"
       : kind.kind === "seatbelt"
         ? "trusted local computer (read-confined: sandbox-exec, one profile per workspace)"
         : `trusted local computer (read-confined: Landlock ABI ${kind.abi})`;

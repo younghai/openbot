@@ -1,7 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import { registerTool, retryHint } from "./gateway.js";
 import { COMMON_PACKAGES, describeEnv, pythonHint, type PythonEnv } from "./pythonHints.js";
 import { ensureWorkspace, workspaceFor } from "../computers/index.js";
@@ -10,16 +8,16 @@ import { confinedArgv, pythonBin, sanitizedChildEnv } from "../computers/local.j
 /**
  * 상태 유지 Python 인터프리터 (code-interpreter 패턴): 봇별로 python3 -i 프로세스가
  * 유지되어 변수·함수·import가 호출 사이에 지속된다. terminal.exec과 같은
- * terminal.exec과 같은 읽기 격리(macOS sandbox-exec, Linux Landlock) 하에서 실행된다.
+ * 읽기 격리(macOS sandbox-exec, Linux Landlock) 하에서 실행된다.
  *
  * 실행 프로토콜 (실측 프로토타입 v3): 다중 줄 래퍼는 REPL 파서가 망가뜨리므로
- * 실행은 항상 한 줄씩만 보낸다. 세션 시작 시 워크스페이스에 .openbot_runner.py를
- * 심고 import한다. 각 호출은 `__ob_run("<b64>", globals())` 한 줄 + 센티넬 print 한 줄.
- * 러너는 마지막 표현식을 print로 변환해 노트북처럼 에코한다 — exec()만으로는
- * 표현식이 조용히 사라져 모델이 결과를 환각하기 때문이다 (실측: 2550→2500 오답).
+ * 실행은 항상 한 줄씩만 보낸다. 세션 시작 시 러너를 한 줄 exec()으로 stdin에서 심는다
+ * (워크스페이스에 파일로 쓰지 않는다: 그 자리에 심링크를 남긴 명령이 있으면 서버가
+ * 그 가리키는 파일을 덮어썼다 — 2026-12-04 실측). 각 호출은 `__ob_run("<b64>", globals())`
+ * 한 줄 + 센티넬 print 한 줄. 러너는 마지막 표현식을 print로 변환해 노트북처럼 에코한다
+ * — exec()만으로는 표현식이 조용히 사라져 모델이 결과를 환각하기 때문이다 (실측: 2550→2500 오답).
  */
 
-const RUNNER_NAME = ".openbot_runner.py";
 const RUNNER_SOURCE = [
   "import ast, base64, traceback",
   "def __ob_run(b64, g):",
@@ -75,7 +73,7 @@ function probeEnv(): PythonEnv {
     // confined like every other run of it: this one happens at start-up, before any approval, and
     // the interpreter named by PATH may sit where bot commands can write
     const argv = confinedArgv([pythonBin(), "-c", probe], os.tmpdir());
-    const [version = "", packages = ""] = execFileSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: 5000 }).trim().split("\n");
+    const [version = "", packages = ""] = execFileSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: 5000, env: sanitizedChildEnv(process.env) }).trim().split("\n");
     return { version: version || null, packages: packages.split(",").filter(Boolean) };
   } catch {
     return { version: null, packages: null };
@@ -89,7 +87,6 @@ function stripPrompts(s: string): string {
 }
 
 function spawnSession(workspace: string): PySession {
-  fs.writeFileSync(path.join(workspace, RUNNER_NAME), RUNNER_SOURCE, "utf8");
   const argv = confinedArgv([pythonBin(), "-i", "-q"], workspace);
   const proc = spawn(argv[0], argv.slice(1), {
     cwd: workspace,
@@ -99,7 +96,9 @@ function spawnSession(workspace: string): PySession {
     }),
     stdio: ["pipe", "pipe", "pipe"],
   });
-  proc.stdin?.write(`exec(open("${RUNNER_NAME}").read())\n`);
+  // one line: the REPL parser breaks on a multi-line statement sent ahead of its prompt. A JSON
+  // string is a Python string literal, newlines and quotes escaped.
+  proc.stdin?.write(`exec(${JSON.stringify(RUNNER_SOURCE)})\n`);
   const s: PySession = {
     proc,
     out: "",

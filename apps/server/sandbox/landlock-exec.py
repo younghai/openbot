@@ -5,7 +5,11 @@
     landlock-exec.py RULES_JSON -- CMD...   RULES_JSON: {"roExec": [...], "ro": [...], "list": [...], "rw": [...]}
 
 Nothing outside the listed paths can be read, written or executed once this returns, and the
-kernel holds the children to it too. No privilege is needed: a process may always restrict itself.
+kernel holds the children to it too. From ABI 6 on, the process may also signal nothing but its
+own descendants. No privilege is needed: a process may always restrict itself.
+
+Start it isolated (`python3 -I -S`): everything Python runs of its own before the first line here
+would run before any of this holds.
 """
 import ctypes
 import json
@@ -20,7 +24,10 @@ EXECUTE, WRITE_FILE, READ_FILE, READ_DIR = (1 << n for n in range(4))
 REMOVE_DIR, REMOVE_FILE = 1 << 4, 1 << 5
 MAKE_ALL = sum(1 << n for n in range(6, 13))
 REFER, TRUNCATE = 1 << 13, 1 << 14
-DIR_ONLY = READ_DIR | REMOVE_DIR | MAKE_ALL | REFER
+# rights the kernel refuses for a rule on anything but a directory
+DIR_ONLY = READ_DIR | REMOVE_DIR | REMOVE_FILE | MAKE_ALL | REFER
+# ABI 6: no signal to a process that is not a descendant. SIGUSR1 would open node's debugger in the server.
+SCOPE_SIGNAL = 1 << 1
 
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
@@ -33,7 +40,7 @@ def fail(step):
 
 
 class RulesetAttr(ctypes.Structure):
-    _fields_ = [("handled_access_fs", u64)]
+    _fields_ = [("handled_access_fs", u64), ("handled_access_net", u64), ("scoped", u64)]
 
 
 class PathBeneath(ctypes.Structure):
@@ -68,8 +75,10 @@ def main():
         handled |= REFER
     if abi >= 3:
         handled |= TRUNCATE
-    attr = RulesetAttr(handled)
-    ruleset = libc.syscall(num(CREATE_RULESET), ctypes.byref(attr), size(ctypes.sizeof(attr)), u32(0))
+    # the attribute grew with the ABI: a kernel reads what it knows and wants nothing but zeros after
+    attr = RulesetAttr(handled, 0, SCOPE_SIGNAL if abi >= 6 else 0)
+    attr_size = 8 if abi < 4 else 16 if abi < 6 else 24
+    ruleset = libc.syscall(num(CREATE_RULESET), ctypes.byref(attr), size(attr_size), u32(0))
     if ruleset < 0:
         fail("create ruleset")
 
@@ -88,18 +97,24 @@ def main():
     wanted.append(("/proc/self", read))
     for path, access in wanted:
         try:
-            # No following: the server resolved every path, and a link put in one of them since
-            # then must not choose what gets opened. /proc/self is the one link that is meant.
+            # no following, except for /proc/self, the one link that is meant: the server resolved
+            # every path, and a link put in one of them since must not choose what gets opened
             nofollow = 0 if path == "/proc/self" else os.O_NOFOLLOW
             fd = os.open(path, os.O_PATH | os.O_CLOEXEC | nofollow)
         except OSError:
-            continue  # a path that is not there, or is now a link, grants nothing
+            continue  # a path that is not there grants nothing
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISLNK(mode):
+            # O_PATH does not refuse a link, it opens the link itself: a rule on it would stand for nothing
+            os.close(fd)
+            continue
         # the kernel refuses a rule that asks for directory rights on a file
-        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+        if not stat.S_ISDIR(mode):
             access &= ~DIR_ONLY
-        rule = PathBeneath(access & handled, fd)
-        if libc.syscall(num(ADD_RULE), i32(ruleset), i32(1), ctypes.byref(rule), u32(0)) < 0:
-            fail(f"add rule for {path}")
+        if access:
+            rule = PathBeneath(access & handled, fd)
+            if libc.syscall(num(ADD_RULE), i32(ruleset), i32(1), ctypes.byref(rule), u32(0)) < 0:
+                fail(f"add rule for {path}")
         os.close(fd)
 
     if libc.prctl(ctypes.c_int(PR_SET_NO_NEW_PRIVS), u64(1), u64(0), u64(0), u64(0)) != 0:

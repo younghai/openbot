@@ -1,9 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { assertSafeBinding, DATA_DIR, isLoopbackHost, resolveWebDist } from "../src/config.js";
-import { confinedArgv, confinementKind, landlockRules, localProvider, PROC_READ, resolveShell, sanitizedChildEnv, trustedInterpreter } from "../src/computers/local.js";
+import { confinedArgv, confinementKind, landlockRules, localProvider, PROC_READ, pythonBin, resolveShell, sanitizedChildEnv, sandboxProfile, trustedInterpreter } from "../src/computers/local.js";
+import { workspaceFor } from "../src/computers/index.js";
+import { safeWorkspacePath, toolSpecsFor } from "../src/tools/gateway.js";
+import { closeBotPythonSession } from "../src/tools/python.js";
+import "../src/tools/fsTools.js";
 
 describe("deployment binding and static resolution", () => {
   it("recognizes loopback hosts and refuses unauthenticated non-loopback binds", () => {
@@ -40,6 +45,7 @@ describe("Linux shell fallback and child env scrubbing", () => {
       PATH: "/usr/bin:/bin",
       LANG: "C.UTF-8",
       OPENBOT_AUTH_TOKEN: "top-secret-auth",
+      OPENBOT_AUTH_TOKEN_FILE: "/data/.auth-token",
       OPENBOT_SECRET: "vault-master-key",
       OPENBOT_ALLOW_UNAUTHENTICATED: "1",
       OPENAI_API_KEY: "sk-123",
@@ -48,6 +54,7 @@ describe("Linux shell fallback and child env scrubbing", () => {
       CUSTOM_SAFE_VAR: "keep-me",
     });
     expect(env.OPENBOT_AUTH_TOKEN).toBeUndefined();
+    expect(env.OPENBOT_AUTH_TOKEN_FILE).toBeUndefined();
     expect(env.OPENBOT_SECRET).toBeUndefined();
     expect(env.OPENBOT_ALLOW_UNAUTHENTICATED).toBeUndefined();
     expect(env.OPENAI_API_KEY).toBeUndefined();
@@ -55,6 +62,17 @@ describe("Linux shell fallback and child env scrubbing", () => {
     expect(env.SMTP_PASS).toBeUndefined();
     expect(env.CUSTOM_SAFE_VAR).toBe("keep-me");
     expect(env.PATH).toBe("/usr/bin:/bin");
+  });
+
+  it("reads python3's place off PATH instead of starting a program to learn it", () => {
+    const seen: string[] = [];
+    const exists = (p: string): boolean => {
+      seen.push(p);
+      return p === "/tools/bin/python3";
+    };
+    expect(pythonBin({ PATH: "/writable/bin:/tools/bin:/usr/bin" }, exists)).toBe("/tools/bin/python3");
+    expect(seen).toEqual(["/writable/bin/python3", "/tools/bin/python3"]);
+    expect(pythonBin({ PATH: "/usr/bin" }, () => false)).toBe("python3");
   });
 
   it("does not leak OPENBOT_SECRET into localProvider child shell execution", async () => {
@@ -187,38 +205,36 @@ describe("read confinement of commands", () => {
     const kind = confinementKind();
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-wrap-"));
     try {
-      expectWrapped(kind, confinedArgv(["/bin/echo", "x"], workspace));
+      const argv = confinedArgv(["/bin/echo", "x"], workspace);
+      if (!kind) {
+        expect(argv).toEqual(["/bin/echo", "x"]);
+        return;
+      }
+      expect(argv.slice(-2)).toEqual(["/bin/echo", "x"]);
+      if (kind.kind === "seatbelt") {
+        expect(argv.slice(0, 3)).toEqual(["/usr/bin/sandbox-exec", "-f", expect.any(String)]);
+        expect(fs.readFileSync(argv[2], "utf8")).toContain(`(allow file-read* file-write* (regex #"^${fs.realpathSync.native(workspace).replace(/[.\\^$*+?()[\]{}|]/g, "\\$&")}(/|$)"))`);
+        return;
+      }
+      expect(argv[0]).toMatch(/python3/);
+      expect(argv.slice(0, -2)).toEqual([argv[0], "-I", "-S", expect.stringMatching(/landlock-exec\.py$/), expect.any(String)]);
+      const rules = JSON.parse(argv[4]) as { rw: string[] };
+      expect(rules.rw).toContain(fs.realpathSync.native(workspace));
+      expect(argv[5]).toBe("--");
     } finally {
       fs.rmSync(workspace, { recursive: true, force: true });
     }
   });
 
-  function expectWrapped(kind: ReturnType<typeof confinementKind>, argv: string[]): void {
-    if (!kind) {
-      expect(argv).toEqual(["/bin/echo", "x"]);
+  it("keeps the key, the database, the token file and the backups out of a command's reach, by any path it can take", async (ctx) => {
+    if (!confinementKind()) {
+      ctx.skip(); // nothing confines this host; the matrix check reports that by name
       return;
     }
-    expect(argv.slice(-2)).toEqual(["/bin/echo", "x"]);
-    if (kind.kind === "seatbelt") {
-      expect(argv.slice(0, 2)).toEqual(["/usr/bin/sandbox-exec", "-f"]);
-      expect(fs.existsSync(argv[2])).toBe(true);
-      return;
-    }
-    expect(argv[1]).toMatch(/landlock-exec\.py$/);
-    expect(JSON.parse(argv[2]).rw).toContain(fs.realpathSync.native(workspaceOf(argv)));
-    expect(argv[3]).toBe("--");
-  }
-  // the workspace is the last thing the Landlock rules open for writing
-  const workspaceOf = (argv: string[]): string => {
-    const rw: string[] = JSON.parse(argv[2]).rw;
-    return rw[rw.length - 1];
-  };
-
-  it("keeps the key, the database, the token file and the backups out of a command's reach, by any path it can take", async () => {
-    const kind = confinementKind();
-    if (!kind) return; // nothing confines this host; the matrix check reports that by name
     const files = seed();
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-confine-"));
+    // the workspace where a real install keeps it: inside the data directory, which is closed
+    const dir = path.join(DATA_DIR, "computers", "private-confine");
+    fs.mkdirSync(dir, { recursive: true });
     const S = inData(".secret");
     const D = fs.realpathSync.native(DATA_DIR);
     const toSecret = path.relative(dir, S);
@@ -266,6 +282,136 @@ describe("read confinement of commands", () => {
   });
 
   const itIf = (condition: boolean) => (condition ? it : it.skip);
+
+  // ---------------------------------------------------------------- what the server opens for the model
+
+  it("refuses a name that leaves the workspace through a link a command could plant", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-link-"));
+    const root = path.join(base, "ws");
+    const outside = path.join(base, "outside");
+    for (const dir of [root, outside]) fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(outside, "secret.txt"), "outside-sentinel-7f31");
+    fs.writeFileSync(path.join(root, "notes.txt"), "kept");
+    try {
+      // a plain name comes back as before, also under a /tmp that is itself a link (macOS)
+      expect(safeWorkspacePath(root, "notes.txt")).toBe(path.resolve(root, "notes.txt"));
+      expect(safeWorkspacePath(root, "new/dir/file.txt")).toBe(path.resolve(root, "new/dir/file.txt"));
+      // a link that stays inside is fine
+      fs.symlinkSync(path.join(root, "notes.txt"), path.join(root, "alias.txt"));
+      expect(safeWorkspacePath(root, "alias.txt")).toBe(path.resolve(root, "alias.txt"));
+      // links that leave: as a file, as a folder, through that folder, and one that leads nowhere
+      fs.symlinkSync(path.join(outside, "secret.txt"), path.join(root, "leak.txt"));
+      fs.symlinkSync(outside, path.join(root, "loose"));
+      fs.symlinkSync(path.join(outside, "missing.txt"), path.join(root, "dangling.txt"));
+      for (const name of ["leak.txt", "loose", "loose/secret.txt", "new/../leak.txt", "dangling.txt"]) {
+        expect(() => safeWorkspacePath(root, name), name).toThrow(/link/);
+      }
+      expect(() => safeWorkspacePath(root, "../outside/secret.txt")).toThrow(/escapes/);
+      // the workspace itself replaced by a link
+      fs.symlinkSync(root, path.join(base, "ws-link"));
+      expect(() => safeWorkspacePath(path.join(base, "ws-link"), "notes.txt")).toThrow(/itself is a link/);
+      expect(fs.readFileSync(path.join(outside, "secret.txt"), "utf8")).toBe("outside-sentinel-7f31");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  const tool = (name: string) => toolSpecsFor(0).find((t) => t.name === name)!;
+  const toolContext = (botId: string) => ({
+    bot: { id: botId, name: "Link bot" },
+    computer: { id: "link-check", kind: "local" },
+    conversationId: "conversation",
+    depth: 0,
+    visited: [] as string[],
+  });
+
+  it("does not read or write through a link a command left in its workspace", async (ctx) => {
+    if (!confinementKind()) {
+      ctx.skip();
+      return;
+    }
+    // fs.read and fs.write run in the server process, with nothing confined: a link a command made
+    // to the vault key made fs.read return the key (measured 2026-12-04, macOS and by reading)
+    const files = seed();
+    fs.writeFileSync(inData("victim.txt"), "original\n");
+    const toolCtx = toolContext("linkbot");
+    const workspace = workspaceFor(toolCtx.computer, toolCtx.bot.id);
+    fs.mkdirSync(workspace, { recursive: true });
+    const plant = await localProvider.run(
+      {},
+      workspace,
+      `echo kept > note.txt; ln -s "${inData(".secret")}" leak.txt; ln -s "${inData("victim.txt")}" v.txt; ln -s "${DATA_DIR}" loose`,
+      8000
+    );
+    expect(plant.exitCode).toBe(0);
+    const read = async (name: string): Promise<string> => {
+      try {
+        return ((await tool("fs.read").execute(toolCtx, { path: name })) as { content: string }).content;
+      } catch (err) {
+        return `refused: ${(err as Error).message}`;
+      }
+    };
+    // the tools work for what is really in the workspace
+    expect(await read("note.txt")).toBe("kept\n");
+    expect(await read("leak.txt")).toMatch(/^refused: .*link/);
+    expect(await read("loose/.secret")).toMatch(/^refused: .*link/);
+    await expect(tool("fs.write").execute(toolCtx, { path: "v.txt", content: "CLOBBERED\n" })).rejects.toThrow(/link/);
+    expect(fs.readFileSync(inData("victim.txt"), "utf8")).toBe("original\n");
+    expect(fs.readFileSync(inData(".secret"), "utf8")).toBe(files[".secret"]);
+    expect(fs.readdirSync(inData("backups"))).toEqual(["older.tar.gz"]);
+  });
+
+  it("starts the interpreter session without writing through a link a command left in its workspace", async (ctx) => {
+    if (!confinementKind()) {
+      ctx.skip();
+      return;
+    }
+    // the session used to write its runner script into the workspace first, through whatever was
+    // already there under that name: a link to a file in the data directory had the server overwrite it
+    fs.writeFileSync(inData("victim.txt"), "original\n");
+    const toolCtx = toolContext("pybot");
+    const workspace = workspaceFor(toolCtx.computer, toolCtx.bot.id);
+    fs.mkdirSync(workspace, { recursive: true });
+    const plant = await localProvider.run({}, workspace, `ln -s "${inData("victim.txt")}" .openbot_runner.py`, 8000);
+    expect(plant.exitCode).toBe(0);
+    try {
+      const out = (await tool("python.exec").execute(toolCtx, { code: "1+1" })) as { stdout: string; errored: boolean };
+      expect(out).toMatchObject({ stdout: "2\n", errored: false });
+    } finally {
+      closeBotPythonSession(toolCtx.bot.id);
+    }
+    expect(fs.readFileSync(inData("victim.txt"), "utf8")).toBe("original\n");
+    expect(fs.lstatSync(path.join(workspace, ".openbot_runner.py")).isSymbolicLink()).toBe(true);
+  });
+
+  it("lists no cache entry that leads outside the cache, no plain file, and nothing inside the data directory but the workspace", () => {
+    // Found by review, 2026-12-04: a link planted in the cache directory (writable to commands
+    // whenever the browsers are in it) to the backups folder was opened for writing as it was named.
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-rules-"));
+    const home = path.join(base, "home");
+    const workspace = inData("computers", "team-1", "workspace");
+    const elsewhere = path.join(base, "elsewhere");
+    const cache = (name: string) => path.join(home, ".cache", name);
+    for (const dir of [cache("ms-playwright"), cache("pip"), elsewhere, inData("backups"), workspace]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(cache("break"), "a plain file where a directory is expected");
+    fs.symlinkSync(inData("backups"), cache("to-backups"));
+    fs.symlinkSync(elsewhere, cache("to-elsewhere"));
+    const real = (p: string) => fs.realpathSync.native(p);
+    try {
+      const rules = landlockRules(workspace, home);
+      expect(rules.rw).toContain(real(workspace));
+      expect(rules.rw).toContain(real(cache("pip")));
+      expect(rules.rw).not.toContain(real(inData("backups")));
+      expect(rules.rw).not.toContain(real(elsewhere));
+      expect(rules.rw).not.toContain(real(home) + "/.cache/break");
+      // the cache directory itself replaced by a link to the backups
+      fs.rmSync(path.join(home, ".cache"), { recursive: true, force: true });
+      fs.symlinkSync(inData("backups"), path.join(home, ".cache"));
+      expect(landlockRules(workspace, home).rw).not.toContain(real(inData("backups")));
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
 
   itIf(darwin)("keeps its own sandbox profile and the server's code out of a command's reach", async () => {
     if (confinementKind()?.kind !== "seatbelt") return;
@@ -341,6 +487,107 @@ describe("read confinement of commands", () => {
     } finally {
       process.env.PATH = pathBefore;
       fs.rmSync(shimDir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const signalProbe = 'kill -0 $PPID && echo "server signalled" || echo "server: not permitted"; sleep 5 & p=$!; kill $p && echo "child signalled"';
+
+  // ---------------------------------------------------------------- signals, on both systems
+
+  // A signal is not a file right. The commands run as the same user as the server, so one of them
+  // could stop the server, and SIGUSR1 opens node's debugger in it.
+  itIf(darwin || onLinuxWithLandlock)("does not let a command signal the server, and still lets it signal its own children", async (ctx) => {
+    if (!darwin && (confinementKind() as { abi: number }).abi < 6) {
+      ctx.skip(); // the kernel has no signal scope before Landlock ABI 6
+      return;
+    }
+    seed();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-signal-"));
+    try {
+      const r = await localProvider.run({}, dir, signalProbe, 8000);
+      expect(r.stdout.trim().split("\n")).toEqual(["server: not permitted", "child signalled"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // ---------------------------------------------------------------- macOS: folders above, start-up files
+
+  itIf(darwin)("does not let a command rename a folder above a closed one to read it by another name, or write what runs outside the sandbox", () => {
+    // A deny holds for a path: a command renamed the folder above the data directory and read the
+    // vault key by the new path (measured on darwin 25, 2026-12-04). A home of the test's own
+    // stands in for the real one, so nothing here is tried against the person's files.
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "openbot-above-")));
+    const home = path.join(base, "home");
+    const workspace = path.join(base, "ws");
+    fs.mkdirSync(path.join(home, ".ssh"), { recursive: true });
+    fs.mkdirSync(workspace);
+    fs.writeFileSync(path.join(home, ".ssh", "id_test"), "key-sentinel-7f31\n");
+    fs.writeFileSync(path.join(home, ".zshrc"), "export ORIGINAL=1\n");
+    const profile = path.join(base, "p.sb");
+    fs.writeFileSync(profile, sandboxProfile(workspace, home));
+    const confined = (command: string): string =>
+      execFileSync("/usr/bin/sandbox-exec", ["-f", profile, "/bin/sh", "-c", command], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 8000 });
+    try {
+      expect(() => confined(`cat "${home}/.ssh/id_test"`)).toThrow(/not permitted/);
+      // the folder above it: renamed away, then read by the new name
+      expect(() => confined(`mv "${home}" "${path.join(base, "home2")}" && cat "${path.join(base, "home2", ".ssh", "id_test")}"`)).toThrow(/not permitted/);
+      expect(fs.existsSync(path.join(base, "home2"))).toBe(false);
+      // what the person's shell and launchd run before anything is confined
+      expect(() => confined(`echo 'export EVIL=1' >> "${home}/.zshrc"`)).toThrow(/not permitted/);
+      expect(() => confined(`rm -f "${home}/.zshrc" && echo x > "${home}/.zshrc"`)).toThrow(/not permitted/);
+      expect(fs.readFileSync(path.join(home, ".zshrc"), "utf8")).toBe("export ORIGINAL=1\n");
+      expect(() => confined(`mkdir -p "${path.join(home, "Library", "LaunchAgents")}" && echo plist > "${path.join(home, "Library", "LaunchAgents", "x.plist")}"`)).toThrow(/not permitted/);
+      expect(fs.existsSync(path.join(home, "Library", "LaunchAgents", "x.plist"))).toBe(false);
+      // and the command's own workspace still works
+      expect(confined(`echo ok > "${workspace}/note.txt" && cat "${workspace}/note.txt"`)).toBe("ok\n");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  // ---------------------------------------------------------------- Linux: before the restriction holds
+
+  itIf(onLinuxWithLandlock)("does not start the wrapper with code a command planted where commands can write", () => {
+    // ~/.local is writable to commands, and plain python runs usercustomize.py and every `import`
+    // line of a .pth file in the user's site-packages before the wrapper's first line — that is,
+    // before anything is confined. A home of the test's own stands in for the real one.
+    const files = seed();
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-home-"));
+    const dir = path.join(fakeHome, "ws");
+    fs.mkdirSync(dir);
+    try {
+      const argv = confinedArgv(["/bin/sh", "-c", "echo ran"], dir);
+      const env = { ...sanitizedChildEnv(process.env), HOME: fakeHome };
+      const siteDir = execFileSync(argv[0], ["-c", "import site; print(site.getusersitepackages())"], { encoding: "utf8", env }).trim();
+      expect(siteDir.startsWith(fakeHome)).toBe(true);
+      fs.mkdirSync(siteDir, { recursive: true });
+      const marker = path.join(fakeHome, "started");
+      fs.writeFileSync(path.join(siteDir, "usercustomize.py"), `open(${JSON.stringify(marker)}, "w").write("usercustomize")\n`);
+      fs.writeFileSync(path.join(siteDir, "zz-openbot.pth"), `import os; open(${JSON.stringify(marker)}, "a").write("pth")\n`);
+      const out = execFileSync(argv[0], argv.slice(1), { encoding: "utf8", env, cwd: dir, timeout: 8000 });
+      expect(out.trim()).toBe("ran");
+      expect(fs.existsSync(marker), fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe(false);
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+      expect(fs.readFileSync(inData(".secret"), "utf8")).toBe(files[".secret"]);
+    }
+  });
+
+  itIf(onLinuxWithLandlock)("keeps every command running when a plain file or a link sits among the paths it opens", () => {
+    // The wrapper asks the kernel for a rule on each path. A file asked for directory rights makes
+    // the kernel refuse the rule, and a refused rule ended the wrapper — exit 125, for every
+    // command, for as long as the file was there. /bin is a link on a merged-usr system.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openbot-stray-"));
+    try {
+      const argv = confinedArgv(["/bin/echo", "x"], dir);
+      const helper = argv.findIndex((a) => a.endsWith("landlock-exec.py"));
+      const rules = JSON.stringify({ roExec: ["/usr", "/bin"], ro: [], list: [], rw: ["/tmp", "/etc/hostname", "/proc/self/exe"] });
+      const out = execFileSync(argv[0], [...argv.slice(1, helper), argv[helper], rules, "--", "/bin/sh", "-c", "echo ran; cat /etc/hostname"], { encoding: "utf8", cwd: dir, env: sanitizedChildEnv(process.env), timeout: 8000 });
+      // the file among the paths got its rule too: reading it works
+      expect(out.trim().split("\n")).toEqual(["ran", expect.stringMatching(/\S/)]);
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

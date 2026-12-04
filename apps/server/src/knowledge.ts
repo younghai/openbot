@@ -54,9 +54,13 @@ export function indexDocument(botId: string, source: string, text: string): numb
 /** Read a file from disk and index it. */
 export function indexFile(botId: string, filePath: string): number {
   try {
-    const abs = path.resolve(botDir(botId), filePath);
-    if (!abs.startsWith(path.resolve(botDir(botId)))) return 0;
-    if (!fs.existsSync(abs)) return 0;
+    // an id is a name in knowledge/, never a way to name some other directory: the route takes it
+    // from the request, and "../.." with ".secret" would have indexed the vault key (found by review)
+    if (!/^[\w-]+$/.test(botId)) return 0;
+    const root = fs.realpathSync.native(botDir(botId));
+    const abs = fs.realpathSync.native(path.resolve(root, filePath));
+    // where it really is must be inside the bot's directory: a link there must not choose what is read
+    if (abs !== root && !abs.startsWith(root + path.sep)) return 0;
     const text = fs.readFileSync(abs, "utf8");
     return indexDocument(botId, path.basename(filePath), text);
   } catch { return 0; }

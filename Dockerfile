@@ -40,7 +40,9 @@ RUN if [ "$INSTALL_PLAYWRIGHT" = "1" ]; then \
       chmod -R a+rX /ms-playwright; \
     fi && \
     mkdir -p /data /home/node/.local /home/node/.cache /home/node/.npm && \
-    chown -R node:node /app /data /home/node/.local /home/node/.cache /home/node/.npm
+    chown -R node:node /data /home/node/.local /home/node/.cache /home/node/.npm
+# /app stays root-owned on purpose: the server's code and the confinement wrapper are run by the
+# server, and must not be replaceable by the user every command runs as.
 
 USER node
 
@@ -50,6 +52,8 @@ ENV OPENBOT_HOST=0.0.0.0
 ENV OPENBOT_DATA_DIR=/data
 ENV OPENBOT_WEB_DIST=/app/web-dist
 ENV OPENBOT_VERSION=$OPENBOT_VERSION
+# In a container there is no one to ask: where nothing can confine a command, it does not run.
+ENV OPENBOT_REQUIRE_SANDBOX=1
 
 VOLUME /data
 EXPOSE 8940

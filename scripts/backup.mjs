@@ -50,13 +50,18 @@ if (!fs.existsSync(dbPath)) {
 
 // Left out on purpose: the database and its journals (a snapshot goes in instead), the key (its own
 // switch), earlier archives, pre-run workspace checkpoints, browser profiles (cookie jars, large,
-// and torn while a browser is open), the access token, and the sandbox profile (written on start).
+// and torn while a browser is open), the access token, and the sandbox profiles (one per workspace
+// on macOS, written on start).
 // Measured 2026-12-03: a "full" archive used to copy four directories by name and lost the
 // knowledge sources and the MCP memory file that the server keeps next to them.
 const SKIPPED = new Set([
   "openbot.db", "openbot.db-wal", "openbot.db-shm", "openbot.db-journal",
   ".secret", "backups", "checkpoints", "browser-profiles", ".auth-token", "terminal-sandbox.sb",
 ]);
+// the token also when OPENBOT_AUTH_TOKEN_FILE keeps it under another name
+const skipped = (name) =>
+  SKIPPED.has(name) || /^sandbox-[0-9a-f]{16}\.sb$/.test(name) ||
+  (process.env.OPENBOT_AUTH_TOKEN_FILE && name === path.basename(process.env.OPENBOT_AUTH_TOKEN_FILE));
 
 // Under backups/ on purpose: the staging copy holds the key and the database, and that is the one
 // place in the data directory a command a bot runs cannot read. The system temp directory is shared.
@@ -81,7 +86,7 @@ try {
   }
 
   for (const name of fs.readdirSync(dataDir).sort()) {
-    if (SKIPPED.has(name)) continue;
+    if (skipped(name)) continue;
     fs.cpSync(path.join(dataDir, name), path.join(stage, name), { recursive: true });
     included.push(name);
   }

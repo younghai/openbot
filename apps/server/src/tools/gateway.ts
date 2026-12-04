@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import fs from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import { db, uid, now, type BotRow, type ComputerRow } from "../db.js";
@@ -63,7 +64,14 @@ export function audit(
   ).run(ctx?.bot.id ?? null, ctx?.conversationId ?? null, tool, JSON.stringify(args).slice(0, 2000), decision, detail.slice(0, 2000), now(), ctx?.initiator ?? "person");
 }
 
-/** Resolve a relative/absolute path against the computer workspace, denying escapes. */
+/**
+ * Resolve a relative/absolute path against the computer workspace, denying escapes.
+ *
+ * A command can leave a link in the workspace, and the server opens what the model or the person
+ * asks for without confinement: a link to the vault key made fs.read return the key, fs.write and
+ * the interpreter's start-up overwrote whatever the link pointed at (all measured 2026-12-04).
+ * So the name must be inside the workspace and so must be the place it really leads.
+ */
 export function safeWorkspacePath(workspaceRoot: string, requested: string): string {
   const clean = requested.replace(/^~\//, "");
   const resolved = path.resolve(workspaceRoot, clean);
@@ -71,7 +79,42 @@ export function safeWorkspacePath(workspaceRoot: string, requested: string): str
   if (resolved !== root && !resolved.startsWith(root + path.sep)) {
     throw new ToolDenial(`path '${requested}' escapes the computer workspace`);
   }
+  // where the workspace really is; it must be a directory of its own, not a link put in its place
+  const realRoot = realPathOf(root);
+  if (!realRoot || (fs.existsSync(root) && fs.lstatSync(root).isSymbolicLink())) {
+    throw new ToolDenial("the computer workspace itself is a link, so nothing in it is opened");
+  }
+  const real = realPathOf(resolved);
+  if (!real || (real !== realRoot && !real.startsWith(realRoot + path.sep))) {
+    throw new ToolDenial(`path '${requested}' leaves the computer workspace through a link`);
+  }
   return resolved;
+}
+
+/**
+ * The path as the kernel names it. What is not there yet is named by its nearest ancestor that
+ * is. Null for a link that leads nowhere: where it points is anyone's guess.
+ */
+function realPathOf(p: string): string | null {
+  let there = true;
+  try {
+    fs.lstatSync(p);
+  } catch (err) {
+    // a name that cannot be looked up at all (ENOTDIR) is left to the caller's own open to report
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return path.resolve(p);
+    there = false;
+  }
+  if (there) {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return null;
+    }
+  }
+  const parent = path.dirname(p);
+  if (parent === p) return p;
+  const realParent = realPathOf(parent);
+  return realParent ? path.join(realParent, path.basename(p)) : null;
 }
 
 /** True only for globally routable IPv4 or IPv6 addresses (blocks loopback, RFC1918, CGNAT, link-local, multicast, ULA, and IPv4-mapped private IPv6). */

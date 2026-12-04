@@ -6,6 +6,9 @@ import { DATA_DIR } from "./config.js";
 
 export const CHECKPOINTS_DIR = path.join(DATA_DIR, "checkpoints");
 const KEEP_PER_WORKSPACE = 10;
+// by its fixed name, not through PATH: the snapshot runs in the server process, with nothing
+// confined, and a directory commands can write may come before the system's on PATH
+const TAR = ["/usr/bin/tar", "/bin/tar"].find((p) => fs.existsSync(p)) ?? "tar";
 
 export interface CheckpointRow {
   id: string;
@@ -27,7 +30,7 @@ export function snapshotSync(workspaceDir: string, label: string, reason: string
     fs.mkdirSync(CHECKPOINTS_DIR, { recursive: true });
     const id = uid();
     const file = path.join(CHECKPOINTS_DIR, `cp-${now()}-${id.slice(0, 6)}.tar.gz`);
-    execFileSync("tar", ["-czf", file, "-C", workspaceDir, "."], { timeout: 120_000, stdio: "ignore" });
+    execFileSync(TAR, ["-czf", file, "-C", workspaceDir, "."], { timeout: 120_000, stdio: "ignore" });
     const bytes = fs.statSync(file).size;
     db.prepare("INSERT INTO checkpoints (id, workspace, label, file, reason, bytes, created_at) VALUES (?,?,?,?,?,?,?)")
       .run(id, workspaceDir, label, file, reason, bytes, now());
@@ -54,7 +57,7 @@ export function restoreCheckpoint(id: string): { ok: boolean; error?: string } {
     for (const entry of fs.readdirSync(row.workspace)) {
       fs.rmSync(path.join(row.workspace, entry), { recursive: true, force: true });
     }
-    execFileSync("tar", ["-xzf", row.file, "-C", row.workspace], { timeout: 120_000, stdio: "ignore" });
+    execFileSync(TAR, ["-xzf", row.file, "-C", row.workspace], { timeout: 120_000, stdio: "ignore" });
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

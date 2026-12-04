@@ -229,6 +229,14 @@ jobs:
           "' 2>&1)
           set -e
           echo "processes a confined command could attach to with ptrace: $OUT"
+          # A signal is not a file right. Whether a command may signal the server itself decides if a
+          # bot can stop it. That costs availability and reads nothing, so it is reported, not asserted.
+          SERVER_PID=$(docker compose exec -T openbot sh -c 'for p in /proc/[0-9]*; do grep -q "dist/index.js" "$p/cmdline" 2>/dev/null && echo "${p#/proc/}" && break; done')
+          test -n "$SERVER_PID"
+          set +e
+          OUT=$(confined "kill -0 $SERVER_PID; echo \"exit=\$?\"" 2>&1)
+          set -e
+          echo "a confined command asking whether it may signal the server (pid $SERVER_PID): $OUT"
 
           step "backup and restore"
           # Full backup through the compose service, copied off the container the way an operator would

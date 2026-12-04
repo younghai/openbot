@@ -2,7 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { MEDIA_DIR, DATA_DIR } from "../config.js";
-import { registerTool, assertPublicHttpUrlAsync, type ToolContext } from "./gateway.js";
+import { registerTool, assertPublicHttpUrlAsync, ToolDenial, type ToolContext } from "./gateway.js";
 
 /**
  * Interactive browser control (rakazo-style embedded browser) via Playwright.
@@ -44,6 +44,11 @@ interface PlaywrightModule {
     launch(opts?: unknown): Promise<PwBrowser>;
     launchPersistentContext(userDataDir: string, opts?: unknown): Promise<PwPersistentContext>;
   };
+}
+/** Chromium's own protocol, for the one thing Playwright's routing does not promise: a hold on every request, redirects included. */
+interface PwCdpSession {
+  send(method: string, params?: unknown): Promise<unknown>;
+  on(event: "Fetch.requestPaused", handler: (event: { requestId: string; request: { url: string } }) => void): void;
 }
 
 const INSTALL_HINT =
@@ -102,9 +107,52 @@ async function getSession(ctx: ToolContext): Promise<BrowserSession> {
   const anyCtx = browser as unknown as { pages?: () => PwPage[]; contexts?: () => { pages(): PwPage[] }[] };
   const pages = anyCtx.pages?.() ?? anyCtx.contexts?.()?.[0]?.pages?.() ?? [];
   const page = pages[0] ?? (await browser.newPage({ viewport: { width: 1280, height: 800 } }));
+  await keepToPublic(browser, page);
+  // a tab the page opens itself is held the same way; what the tools read back is still `page`
+  (browser as unknown as { on?(event: "page", handler: (opened: PwPage) => void): void }).on?.("page", (opened) => {
+    void keepToPublic(browser, opened).catch(() => undefined);
+  });
   const session: BrowserSession = { browser, page, lastUsed: Date.now(), persistent: true };
   sessions.set(key, session);
   return session;
+}
+
+/**
+ * The guard for what the browser's network stack asks for. Only network schemes: a data: or blob:
+ * address never leaves the machine. A websocket is checked as the http(s) address it names, because
+ * what it delivers can be written into the page, and so into what is read back.
+ */
+async function publicDestination(raw: string): Promise<void> {
+  if (/^wss?:/i.test(raw)) raw = raw.replace(/^ws/i, "http");
+  if (!/^https?:/i.test(raw)) return;
+  await assertPublicHttpUrlAsync(raw);
+}
+
+const held = new WeakSet<PwPage>();
+
+/**
+ * Every request the page makes waits until its address passes the guard: a redirect, a link that
+ * browser.click follows, an iframe, an image. Checking the URL a tool was given was not enough — a
+ * page that redirected to a loopback address came back as page text, and so did a clicked link to
+ * one (measured 2026-12-04, macOS, real Chromium). The guard is the one browser.fetch uses, allow
+ * list included, so local fixtures still work.
+ */
+async function keepToPublic(context: PwPersistentContext | PwBrowser, page: PwPage): Promise<void> {
+  if (held.has(page)) return;
+  held.add(page);
+  const cdp = await (context as unknown as { newCDPSession(page: PwPage): PwCdpSession }).newCDPSession(page);
+  await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+  cdp.on("Fetch.requestPaused", (event) => {
+    void (async () => {
+      try {
+        await publicDestination(event.request.url);
+        await cdp.send("Fetch.continueRequest", { requestId: event.requestId });
+      } catch {
+        // a request that was cancelled meanwhile cannot be failed: nothing is waiting for it
+        await cdp.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }).catch(() => undefined);
+      }
+    })();
+  });
 }
 
 async function closeSession(key: string): Promise<void> {
@@ -141,6 +189,18 @@ async function shoot(page: PwPage): Promise<string> {
 }
 
 async function pageDigest(page: PwPage): Promise<{ title: string; url: string; text: string }> {
+  // whatever route the browser took to get here, what is read back has to be a public page
+  const current = page.url();
+  if (current.startsWith("chrome-error://")) {
+    throw new ToolDenial("the browser is on an error page: the last navigation was blocked or the site did not answer. Open a page with browser.open to go on");
+  }
+  if (current !== "about:blank") {
+    try {
+      await assertPublicHttpUrlAsync(current);
+    } catch (err) {
+      throw new ToolDenial(`the browser is on a page that is blocked from being read back (${current.slice(0, 120)}): ${err instanceof Error ? err.message : String(err)}. Open a page with browser.open to go on`);
+    }
+  }
   const title = await page.title().catch(() => "");
   const text = await page
     .evaluate(() => {
@@ -163,7 +223,15 @@ registerTool({
   async execute(ctx, args) {
     const url = await assertPublicHttpUrlAsync(String(args.url ?? ""));
     const session = await getSession(ctx);
-    await session.page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    try {
+      await session.page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    } catch (err) {
+      // the page sent the browser somewhere the guard refuses, and the request was held there
+      if (/ERR_BLOCKED_BY_CLIENT/.test(err instanceof Error ? err.message : String(err))) {
+        throw new ToolDenial(`'${url.href}' did not load: the page sent the browser to an address that is not public, and going there is blocked`);
+      }
+      throw err;
+    }
     const digest = await pageDigest(session.page);
     const screenshot = await shoot(session.page);
     return { ...digest, screenshot };

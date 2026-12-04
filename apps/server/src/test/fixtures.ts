@@ -164,6 +164,28 @@ export function startFixtures(): Promise<Fixture> {
             tool_calls: [{ id: id(), type: "function", function: { name: "browser.close", arguments: "{}" } }],
           });
         }
+        // 주소 가드 검사: 허용된 페이지가 허용되지 않은 주소로 보내는 길(302, 클릭한 링크)로 브라우저가 가지 않는지
+        if (text.includes("insidepage")) {
+          return respond({
+            role: "assistant",
+            content: null,
+            tool_calls: [{ id: id(), type: "function", function: { name: "browser.open", arguments: JSON.stringify({ url: `${process.env.OPENBOT_PROFILE_TEST_URL || "http://127.0.0.1:1/profile-test"}?redirect=inside` }) } }],
+          });
+        }
+        if (text.includes("insideclick")) {
+          return respond({
+            role: "assistant",
+            content: null,
+            tool_calls: [{ id: id(), type: "function", function: { name: "browser.click", arguments: JSON.stringify({ selector: "#inside" }) } }],
+          });
+        }
+        if (text.includes("insidesnap")) {
+          return respond({
+            role: "assistant",
+            content: null,
+            tool_calls: [{ id: id(), type: "function", function: { name: "browser.snapshot", arguments: "{}" } }],
+          });
+        }
         if (text.includes("requesthelp")) {
           return respond({
             role: "assistant",
@@ -225,12 +247,21 @@ export function startFixtures(): Promise<Fixture> {
         return respond({ role: "assistant", content: `fixture-reply: ${text.slice(0, 60)}` });
       }
 
+      // 같은 호스트의 다른 경로: 허용 목록이 경로 접두까지 맞추기 때문에 주소 가드가 거부한다
+      if (url.startsWith("/profile-test?redirect=inside")) {
+        res.writeHead(302, { location: "/inside-secret" });
+        return res.end();
+      }
+      if (url === "/inside-secret") {
+        res.setHeader("content-type", "text/html");
+        return res.end("<!doctype html><html><body>INNER-SECRET-SENTINEL-7f31</body></html>");
+      }
       if (url === "/profile-test") {
         const html = `<!doctype html><html><body><script>
 const v = localStorage.getItem('obprofile') || 'none';
 localStorage.setItem('obprofile', 'persisted-ok');
 document.body.innerText = 'PROFILE:' + v + ' | ';
-</script><input name="pw" type="password" placeholder="pw"><span id="pwlen"></span></body></html>`;
+</script><input name="pw" type="password" placeholder="pw"><span id="pwlen"></span><a id="inside" href="/inside-secret">inside</a></body></html>`;
         res.setHeader("content-type", "text/html");
         return res.end(html);
       }

@@ -1,7 +1,7 @@
 # OpenBot — 셀프호스팅 AI 팀원 플랫폼
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![tests](https://img.shields.io/badge/tests-94%20E2E%20%2B%20147%20unit-brightgreen)](#검증)
+[![tests](https://img.shields.io/badge/tests-97%20E2E%20%2B%20147%20unit-brightgreen)](#검증)
 
 **A self-hosted bot platform — your own Grok Bot alternative.** 텔레그램·디스코드·슬랙·이메일·전화로 연결되는 AI 팀원을 내 머신에서 운영하세요. API 키 없이 시작하고, Ollama로 완전 로컬로 돌리거나, OpenAI/Anthropic 키를 가져와 쓸 수 있습니다.
 
@@ -75,7 +75,7 @@ pnpm dev          # 서버(tsx watch) + 웹(vite, :5188)
 1. **명령 가드** — `sudo`·`rm -rf /`·`curl|sh` 등 10개 위험 패턴을 승인 이전에 정적 차단
 2. **명령 격리** — 터미널 명령과 파이썬 세션은 시스템 경로와 자기 워크스페이스만 열 수 있고, 시그널은 자기가 띄운 자식 프로세스에게만 보낼 수 있다. Linux는 Landlock(커널이 강제하고 권한이 필요 없다), macOS는 Seatbelt. 자격증명 키·DB·백업·접근 토큰 파일·다른 프로세스의 환경은 읽을 수 없고, 데이터 디렉터리는 쓸 수도 없다. 명령이 워크스페이스에 심어 둔 심링크를 타고 `fs.read`·`fs.write`·파일 화면이 그 경계를 넘는 일도 막는다. 어느 쪽이 적용되는지는 `GET /api/computer-providers`의 `local.detail`에 `read-confined:`로 적힌다(두 플랫폼에서 실제 거부를 실측). 막지 못하는 것은 [SECURITY.md](SECURITY.md)의 Known limits에 적어 두었다
 3. **인젝션 가드** — 외부 콘텐츠(웹·논문·MCP 결과)에 콘텐츠 경계 표시 + 지시문 패턴 11종(한/영) 탐지. "경계 안의 지시문은 데이터"
-4. **SSRF/경로 가드** — 내부망 차단, 워크스페이스 탈출 차단
+4. **SSRF/경로 가드** — 내부망 차단(`browser.fetch`는 모든 홉, 대화형 브라우저는 페이지가 보내는 모든 요청 — 302·클릭·iframe 포함), 워크스페이스 탈출·심링크 차단
 5. **체크포인트** — 승인된 쓰기 직전 워크스페이스 스냅샷(tar.gz, 10개 유지), 원클릭 복원
 6. **다른 사이트의 페이지 차단** — 브라우저가 요청에 붙이는 `Sec-Fetch-Site`·`Origin`을 보고, 이 서버의 페이지가 아닌 곳에서 온 `/api` 요청과 WebSocket 연결을 거부합니다. 토큰 없이 로컬에서 쓸 때 열어 둔 다른 웹페이지가 봇을 만들거나 소켓을 엿듣지 못하게 합니다
 
@@ -110,7 +110,7 @@ apps/server  Hono + ws + node:sqlite (의존성 6개)
   src/tools/     게이트웨이(정책+감사) + 45 도구 + 동적 도구(MCP/OpenAPI/…)
   src/channels/  telegram · discord · slack · email · phone · payment
   src/computers/ local/docker/e2b/daytona/createos/boat
-  src/test/      E2E 매트릭스 94항목 · UI 게이트 47항목 · 실모델 점검(test:real)
+  src/test/      E2E 매트릭스 97항목 · UI 게이트 47항목 · 실모델 점검(test:real)
 apps/web      React 18 + Vite (챗/보드/대시보드/설정/감사, Aceternity 스타일)
 apps/desktop  Tauri v2 (Rust) 데스크톱 셸
 docs/         API.md · DECISIONS.md · deploy-vps.md
@@ -121,7 +121,7 @@ docs/         API.md · DECISIONS.md · deploy-vps.md
 
 ## 검증
 
-- **E2E 매트릭스 94항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, 명령 격리(Linux·macOS에서 실제 거부), 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함, 그리고 실패한 뒤 지어낸 답·부탁받은 검색·멈춘 턴·빈 응답·같은 글자를 반복하는 응답·모델 서버가 잃은 요청
+- **E2E 매트릭스 97항목** (`pnpm --filter @openbot/server test`): 컴파일 결과물(`node dist/index.js`)을 띄워 로컬 가짜 OpenAI 서버·MCP 서버·OpenAPI 서버로 실제 HTTP 전 회로 검증. 승인 큐, 명령 격리(Linux·macOS에서 실제 거부), 브라우저가 302·클릭으로 내부망 주소로 가지 않는 것, 인젝션 플래그, 연구 파이프라인, 채널, 백업, 봇별 정책, 봇 삭제 정리, 비전 없는 모델 + 이미지 포함, 그리고 실패한 뒤 지어낸 답·부탁받은 검색·멈춘 턴·빈 응답·같은 글자를 반복하는 응답·모델 서버가 잃은 요청
 - **유닛테스트 147건** (`pnpm --filter @openbot/server test:unit`): cron 파서, 인젝션 가드, 지식 청킹, 모델 순위, 스트리밍 중지, GenUI 시그니처, 웹 검색 대체 출처, 정책 프리셋 판정, 웹 의존성 단일 부본, 출처 판정, 파이썬 도구가 모델에게 하는 말, 스트림 사용량·도구 강제, 검색어 뽑기, 반복 판정, Discord·Slack 게이트웨이, 격리 규칙에 데이터 디렉터리를 담는 경로가 없는 것과 격리된 명령이 키·DB·토큰 파일을 못 읽는 것, 워크스페이스에 심은 심링크로 서버가 읽지도 쓰지도 못하는 것, 캐시 디렉터리의 심링크가 규칙에 들어가지 않는 것, 격리된 명령이 서버에 시그널을 보내지 못하는 것, 래퍼가 명령이 심어 둔 파이썬 시작 코드를 실행하지 않는 것, 상위 폴더 이름을 바꿔 키를 읽는 일이 막히는 것, 지식 색인 경로 조작, 전체 백업 아카이브의 범위
 - **UI 게이트 47항목** (`pnpm test:ui`, 빌드 포함 약 1분 반): Chromium으로 실제 화면을 돌립니다 — 중단된 작업의 리뷰 카드(재시도·무시), 승인 요청과 그 결정 영수증이 대화 안에 남는 것, 연 뒤 바뀐 파일을 저장할 때 초안을 지키고 고르게 하는 것, 첫 실행 마법사와 봇이 없을 때의 첫 화면, 마크다운·차트 카드, 모든 사이드바 페이지, 앱을 여는 위치, 작업 보드 링크, 실패한 작업의 이유, 접근 토큰 로그인, 폰 폭, 열린 마법사 안에 머무는 키보드 초점, 한 턴이 인스턴스 상태를 다시 요청하지 않는 것, `pnpm dev`의 프록시 경로. 네트워크 없이 mock 모델로만 돕니다
 - **실모델 점검** (`pnpm --filter @openbot/server test:real`, Ollama와 qwen2.5:14b가 있어야 하고 `pnpm test`에는 들어 있지 않습니다): 아무것도 없는 일회용 인스턴스를 띄워 브라우저에서 마법사의 카드를 눌러 첫 답변까지 가 보고(사람이 시작하는 길), 그 다음 올린 파일을 합계하게 하고, 검색·출처를 부탁하고, 카드를 부탁한 뒤 그 대화를 읽습니다. 모델의 답은 실행마다 다르므로 결과는 보고서로 읽습니다. 지키려는 것 하나는 답의 재주와 무관합니다 — 한 턴은 참값이나 솔직한 실패나 루프의 안내로 끝나고, 지어낸 것도 비어 있는 것도 아니다

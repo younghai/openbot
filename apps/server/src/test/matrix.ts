@@ -1052,6 +1052,37 @@ let fixProviderId = "";
     record("computer use: 브라우저 프로필 영속(userDataDir)", persisted,
       `visit1="${visit1.slice(0, 24)}" visit2="${visit2.slice(0, 28)}"`);
 
+    // 🅔 주소 가드: 브라우저가 가는 모든 주소. 측정 2026-12-04: 검사하는 것은 도구에 넘겨준 URL 하나뿐이라
+    // 302와 browser.click 둘 다 루프백 페이지의 글자를 그대로 돌려줬다.
+    const lastToolOf = async (name: string): Promise<Record<string, unknown>> => {
+      const m = [...(await messagesOf(uConv))].reverse().find((x) => x.role === "tool" && x.tool_name === name);
+      return m ? (JSON.parse(m.tool_result ?? "{}") as Record<string, unknown>) : {};
+    };
+    const leakedInside = (r: Record<string, unknown>): boolean => JSON.stringify(r).includes("INNER-SECRET-SENTINEL");
+    const insideOpen = await send(uConv, "insidepage 열어줘");
+    void insideOpen.status;
+    const rInsideOpen = await lastToolOf("browser.open");
+    record("computer use: browser.open follows no redirect to an address the guard refuses",
+      !leakedInside(rInsideOpen) && typeof rInsideOpen.error === "string",
+      `result=${JSON.stringify(rInsideOpen).slice(0, 150)}`);
+    const backOpen = await send(uConv, "profilepage 열어줘");
+    void backOpen.status;
+    const rBackOpen = await lastToolOf("browser.open");
+    record("computer use: an ordinary page still opens with every request held",
+      String(rBackOpen.text ?? "").includes("PROFILE:persisted-ok"),
+      `text="${String(rBackOpen.text ?? "").slice(0, 40)}"`);
+    const insideClick = await send(uConv, "insideclick 눌러줘");
+    void insideClick.status;
+    const rInsideClick = await lastToolOf("browser.click");
+    const insideSnap = await send(uConv, "insidesnap 보여줘");
+    void insideSnap.status;
+    const rInsideSnap = await lastToolOf("browser.snapshot");
+    record("computer use: browser.click follows no link to an address the guard refuses, and nothing of it is read back after",
+      !leakedInside(rInsideClick) && !leakedInside(rInsideSnap) && typeof rInsideClick.error === "string",
+      `click=${JSON.stringify(rInsideClick).slice(0, 110)} snapshot=${JSON.stringify(rInsideSnap).slice(0, 90)}`);
+    const restoreOpen = await send(uConv, "profilepage 열어줘");
+    void restoreOpen.status;
+
     const computerId = (b.body as any).computerId ?? ((await api("/api/bootstrap")).body as any).bots.find((x: any) => x.id === (b.body as any).id)?.computer_id;
 
     // 🅑 제어권 이관: request_help → 승인 전 act 차단 → 승인 → act 허용 → 반납 → done_by_person
